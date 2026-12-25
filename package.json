@@ -1,0 +1,22 @@
+{
+  "name": "dss-qq-bridge-demo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DSS-QQ-Bridge 可运行独立架构原型（多宿主驱动矩阵、三层配置继承、自适应节奏、聊天沙盒与 OneBot v11 接入）",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "start": "node dist/src/index.js",
+    "dev": "tsc && node dist/src/index.js",
+    "test": "tsc && node --test dist/tests/bridge.test.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/ws": "^8.5.13",
+    "typescript": "^5.7.2"
+  }
+}

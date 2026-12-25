@@ -1,0 +1,16 @@
+# 本地运行态数据、凭据与临时媒体（严禁入库）
+data/
+*.local.json
+.env
+.env.*
+
+# 依赖与构建产物
+node_modules/
+dist/
+
+# 日志与系统临时文件
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db

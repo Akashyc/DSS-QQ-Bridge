@@ -1,0 +1,1067 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DSSQQBridgeEngine } from '../src/core/bridge-engine.js';
+import { formatIncomingQQFace, parseTextWithQQFaces } from '../src/adapters/qq-faces.js';
+import { splitTextSemantically } from '../src/core/text-splitter.js';
+
+function delay(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+test('默认运行态为空（绝不预置假账号、假会话、假表情或模拟驱动）', () => {
+  const cleanEngine = new DSSQQBridgeEngine();
+  const snap = cleanEngine.getSnapshot();
+  assert.equal(snap.accounts.length, 0);
+  assert.equal(snap.sessions.length, 0);
+  assert.equal(snap.stickers.length, 0);
+  assert.ok(snap.drivers.every((d) => !d.displayName.includes('模拟')));
+});
+
+test('三层配置继承 + 多宿主能力矩阵自动降级', () => {
+  const engine = new DSSQQBridgeEngine({ pacingTimeScale: 0.01, enableTestFixtures: true });
+
+  // 初始宿主为 DSH，支持多步骤回复
+  let snap = engine.getSnapshot();
+  let group = snap.sessions.find((s) => s.sessionId === 'group:10001')!;
+  assert.equal(group.resolved.multiStepReply.value, true);
+  assert.equal(group.resolved.multiStepReply.source, 'template');
+  assert.equal(group.resolved.multiStepReply.effectiveValue, true);
+
+  // 换绑核对向导预览：DSH -> 通用 CLI
+  const diff = engine.previewHostMigration('bot_estrella_main', 'generic-cli');
+  assert.ok(diff);
+  assert.ok(diff.degradedFeatures.some((f) => f.feature.includes('多步骤回复')));
+
+  // 确认切换到通用 CLI 宿主后，多步骤回复保留原选择但自动降级为 false
+  const switched = engine.switchAccountHostDriver('bot_estrella_main', 'generic-cli');
+  assert.equal(switched.ok, true);
+
+  snap = engine.getSnapshot();
+  group = snap.sessions.find((s) => s.sessionId === 'group:10001')!;
+  assert.equal(group.resolved.multiStepReply.value, true);
+  assert.equal(group.resolved.multiStepReply.effectiveValue, false);
+  assert.ok(group.resolved.multiStepReply.degradedReason?.includes('不支持中间过程事件'));
+
+  // 单会话例外覆盖与恢复跟随
+  engine.updateSession('group:10001', { overrides: { waitMode: 'immediate' } });
+  group = engine.getSnapshot().sessions.find((s) => s.sessionId === 'group:10001')!;
+  assert.equal(group.resolved.waitMode.source, 'session-override');
+  assert.equal(group.resolved.waitMode.effectiveValue, 'immediate');
+
+  engine.updateSession('group:10001', { clearOverrideKeys: ['waitMode'] });
+  group = engine.getSnapshot().sessions.find((s) => s.sessionId === 'group:10001')!;
+  assert.equal(group.resolved.waitMode.source, 'account-default');
+  assert.equal(group.resolved.waitMode.effectiveValue, 'adaptive');
+});
+
+test('5分钟一次性私聊绑定码 + 群内快捷申请与桌面批复', async () => {
+  const engine = new DSSQQBridgeEngine({ pacingTimeScale: 0.01, enableTestFixtures: true });
+
+  // 1. 生成一次性绑定码并用新账号私聊核验
+  const challenge = engine.createOwnerBindChallenge('bot_estrella_main');
+  const bindRes = await engine.ingestMessage({
+    eventId: 'ev_bind_1',
+    accountId: 'bot_estrella_main',
+    adapterKind: 'sandbox',
+    channelType: 'private',
+    channelId: '777888',
+    channelName: '新本人号',
+    senderId: '777888',
+    senderName: '新本人号',
+    text: challenge.code,
+    mentionsBot: false,
+    repliesToBot: false,
+    timestamp: Date.now(),
+  });
+  assert.equal(bindRes.tag, '本人绑定核验');
+  assert.equal(engine.getSnapshot().accounts[0].ownerBindings.private, '777888');
+
+  // 2. 已核实本人在未开放群发申请指令 -> 生成待批复卡片（不直接开放）
+  const applyRes = await engine.ingestMessage({
+    eventId: 'ev_apply_1',
+    accountId: 'bot_estrella_main',
+    adapterKind: 'sandbox',
+    channelType: 'group',
+    channelId: '20002',
+    channelName: '未开放的新群',
+    senderId: '777888',
+    senderName: '新本人号',
+    text: '/申请开放本群',
+    mentionsBot: true,
+    repliesToBot: false,
+    timestamp: Date.now(),
+  });
+  assert.equal(applyRes.tag, '群放行申请');
+  let snap = engine.getSnapshot();
+  assert.equal(snap.sessions.find((s) => s.sessionId === 'group:20002')!.open, false);
+  assert.equal(snap.pendingApprovals.length, 1);
+
+  // 3. 桌面一键批复后群正式开放
+  const approved = engine.approveGroupRequest(snap.pendingApprovals[0].requestId, 'close-group');
+  assert.equal(approved, true);
+  snap = engine.getSnapshot();
+  assert.equal(snap.sessions.find((s) => s.sessionId === 'group:20002')!.open, true);
+});
+
+test('机器人降权 + 群友求画不排队 + 本人画图后叫停投递 + 全局急停', async () => {
+  const engine = new DSSQQBridgeEngine({ pacingTimeScale: 0.01, taskRunDurationMs: 600, enableTestFixtures: true });
+
+  // 1. 机器人账号非 @ 发言自动降权跳过
+  const botRes = await engine.ingestMessage({
+    eventId: 'ev_bot_1',
+    accountId: 'bot_estrella_main',
+    adapterKind: 'sandbox',
+    channelType: 'group',
+    channelId: '10001',
+    channelName: '星空观测社',
+    senderId: '999001',
+    senderName: '报时机器人',
+    senderIsBotHint: true,
+    text: '整点报时',
+    mentionsBot: false,
+    repliesToBot: false,
+    timestamp: Date.now(),
+  });
+  assert.equal(botRes.tag, '机器人降权');
+
+  // 2. 群友要求画图：不排创作任务
+  await engine.ingestMessage({
+    eventId: 'ev_friend_draw',
+    accountId: 'bot_estrella_main',
+    adapterKind: 'sandbox',
+    channelType: 'group',
+    channelId: '10001',
+    channelName: '星空观测社',
+    senderId: '88001',
+    senderName: '群友小林',
+    text: '画一张星空图吧',
+    mentionsBot: true,
+    repliesToBot: false,
+    timestamp: Date.now(),
+  });
+  await delay(650);
+  assert.equal(engine.getSnapshot().tasks.length, 0);
+
+  // 3. 本人引用同群文字画图 -> 排单，随后说「别发了」-> 立即撤销投递
+  await engine.ingestMessage({
+    eventId: 'ev_owner_draw',
+    accountId: 'bot_estrella_main',
+    adapterKind: 'sandbox',
+    channelType: 'group',
+    channelId: '10001',
+    channelName: '星空观测社',
+    senderId: '100000001',
+    senderName: '阿尼姆斯',
+    text: '照这段画一张星空图',
+    mentionsBot: true,
+    repliesToBot: false,
+    quotedMessage: {
+      messageId: 'q_1',
+      senderId: '88001',
+      senderName: '群友小林',
+      text: '两个人坐在屋顶看流星',
+      channelId: '10001',
+    },
+    timestamp: Date.now(),
+  });
+  await delay(650);
+  assert.equal(engine.getSnapshot().tasks.length, 1);
+
+  const stopRes = await engine.ingestMessage({
+    eventId: 'ev_owner_stop',
+    accountId: 'bot_estrella_main',
+    adapterKind: 'sandbox',
+    channelType: 'group',
+    channelId: '10001',
+    channelName: '星空观测社',
+    senderId: '100000001',
+    senderName: '阿尼姆斯',
+    text: '刚才那张别发了',
+    mentionsBot: false,
+    repliesToBot: false,
+    timestamp: Date.now(),
+  });
+  assert.equal(stopRes.tag, '本人叫停投递');
+  assert.equal(engine.getSnapshot().tasks[0].deliveryStatus, 'cancelled');
+
+  // 4. 全局总开关（急停）立即拦截新消息
+  engine.setGlobalEnabled(false);
+  const blocked = await engine.ingestMessage({
+    eventId: 'ev_after_stop',
+    accountId: 'bot_estrella_main',
+    adapterKind: 'sandbox',
+    channelType: 'private',
+    channelId: '100000001',
+    channelName: '本人私聊',
+    senderId: '100000001',
+    senderName: '阿尼姆斯',
+    text: '你好',
+    mentionsBot: false,
+    repliesToBot: false,
+    timestamp: Date.now(),
+  });
+  assert.equal(blocked.tag, '已急停拦截');
+});
+
+test('宿主会话绑定/重置、多账号管理与三栏规则预览模拟器', async () => {
+  const engine = new DSSQQBridgeEngine({ pacingTimeScale: 0.01, enableTestFixtures: true });
+
+  // 1. 手动绑定指定宿主 Session ID 并验证状态
+  const bound = await engine.bindHostSession('group:10001', 'session-custom-9988');
+  assert.equal(bound.ok, true);
+  assert.equal(bound.binding?.hostSessionId, 'session-custom-9988');
+  assert.equal(bound.binding?.status, 'bound');
+
+  // 2. 重置解绑
+  const reset = engine.resetHostSession('group:10001');
+  assert.ok(reset);
+  assert.equal(reset.hostSessionId, null);
+  assert.equal(reset.status, 'unbound');
+
+  // 3. 多账号新增与删除
+  const added = engine.addAccount({
+    remark: '官方测试号',
+    adapterKind: 'official-sdk',
+    botSelfId: '102000123',
+    botDisplayName: '星见',
+    driverId: 'dsh-desktop-connector',
+    agentName: 'Star-Agent',
+    soulId: 'estrella',
+  });
+  assert.equal(engine.getSnapshot().accounts.length, 2);
+  assert.equal(engine.removeAccount(added.accountId), true);
+  assert.equal(engine.getSnapshot().accounts.length, 1);
+
+  // 4. 三栏规则预览（群友求画 vs 本人求画 vs 仅上报 @ 时的不带 @ 叫停）
+  const simFriend = engine.simulateRule({
+    sessionId: 'group:10001',
+    senderRole: 'friend',
+    text: '照这段画一张星空图',
+    mentionsBot: true,
+    repliesToBot: false,
+    inFollowUpWindow: false,
+    hasSameGroupQuote: true,
+  });
+  assert.equal(simFriend.bridgeDecision.allowed, true);
+  assert.ok(simFriend.taskAndDeliveryPreview.includes('仅本人'));
+
+  const simOnlyAtStop = engine.simulateRule({
+    sessionId: 'group:10001',
+    senderRole: 'owner',
+    text: '刚才那张别发了',
+    mentionsBot: false,
+    repliesToBot: false,
+    inFollowUpWindow: false,
+    hasSameGroupQuote: false,
+    onlyAtEvents: true,
+  });
+  assert.equal(simOnlyAtStop.bridgeDecision.allowed, false);
+  assert.ok(simOnlyAtStop.taskAndDeliveryPreview.includes('不会改变'));
+});
+
+test('本地回环协议验证：OneBot v11 同步好友群列表 + DSH Connector 拉取/创建/对话', async () => {
+  const http = await import('node:http');
+  const { WebSocketServer } = await import('ws');
+
+  // 1. 临时本地模拟 DSH Connector HTTP 服务（零外部依赖）
+  const dshServer = http.createServer(async (req, res) => {
+    const url = req.url || '/';
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (url === '/health') return res.end(JSON.stringify({ ok: true, sessionControllerReady: true }));
+    if (url === '/sessions' && req.method === 'GET') {
+      return res.end(JSON.stringify({ ok: true, items: [{ hostSessionId: 'session-real-101', title: '日常聊天会话' }] }));
+    }
+    if (url === '/sessions' && req.method === 'POST') {
+      return res.end(JSON.stringify({ ok: true, hostSessionId: 'session-real-new-202', title: 'QQ隔离会话' }));
+    }
+    if (url.endsWith('/turn')) {
+      return res.end(JSON.stringify({ ok: true, replyText: '来自 DSH 原生会话的真实回复' }));
+    }
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise<void>((r) => dshServer.listen(0, '127.0.0.1', r));
+  const dshPort = (dshServer.address() as { port: number }).port;
+
+  // 2. 临时本地模拟 OneBot v11 WS 服务（验证 get_login_info + get_friend_list + get_group_list）
+  const obServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise<void>((r) => obServer.once('listening', () => r()));
+  const obPort = (obServer.address() as { port: number }).port;
+  obServer.on('connection', (ws) => {
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString()) as { action: string; echo: string };
+      if (msg.action === 'get_login_info') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, echo: msg.echo, data: { user_id: 300001, nickname: '真实测试机' } }));
+      } else if (msg.action === 'get_friend_list') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, echo: msg.echo, data: [{ user_id: 556677, nickname: '好友甲' }] }));
+      } else if (msg.action === 'get_group_list') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, echo: msg.echo, data: [{ group_id: 889900, group_name: '真实测试群' }] }));
+      }
+    });
+  });
+
+  try {
+    const engine = new DSSQQBridgeEngine({ pacingTimeScale: 0.01, enableTestFixtures: true });
+
+    // 切换至 DSH Desktop Connector 并验证真实拉取与创建会话
+    engine.updateRealDriverConfig('dshConnector', { endpointUrl: `http://127.0.0.1:${dshPort}` });
+    engine.switchAccountHostDriver('bot_estrella_main', 'dsh-desktop-connector');
+    const probe = await engine.probeDriver('dsh-desktop-connector');
+    assert.equal(probe.online, true);
+
+    const listRes = await engine.listRemoteHostSessions('bot_estrella_main');
+    assert.equal(listRes.ok, true);
+    assert.equal(listRes.items[0].hostSessionId, 'session-real-101');
+
+    const createdBind = await engine.bindHostSession('group:10001');
+    assert.equal(createdBind.ok, true);
+    assert.equal(createdBind.binding?.hostSessionId, 'session-real-new-202');
+
+    // 验证 OneBot v11 连接并自动拉取真实好友与群（默认未开放）
+    const obConn = await engine.connectExternalOneBot({
+      accountId: 'bot_estrella_main',
+      wsUrl: `ws://127.0.0.1:${obPort}`,
+      expectedBotId: '300001',
+      mediaDeliveryMode: 'upload-base64',
+    });
+    assert.equal(obConn.ok, true);
+    assert.equal(obConn.syncedSessions, 2);
+    const snap = engine.getSnapshot();
+    const realGroup = snap.sessions.find((s) => s.sessionId === 'group:889900');
+    assert.ok(realGroup);
+    assert.equal(realGroup.name, '真实测试群');
+    assert.equal(realGroup.open, false);
+
+    await engine.disconnectAccountAdapter('bot_estrella_main');
+  } finally {
+    obServer.close();
+    dshServer.closeAllConnections?.();
+    dshServer.close();
+  }
+});
+
+test('QQ 系统表情双向转换（face 消息段）与私聊空昵称自动补全', async () => {
+  // 1. QQ 表情文本 -> OneBot v11 face 消息段
+  const segs = parseTextWithQQFaces('给你发个[表情: 狗头]和[表情：微笑]还有[face:264]！');
+  assert.deepEqual(segs, [
+    { type: 'text', data: { text: '给你发个' } },
+    { type: 'face', data: { id: '179' } },
+    { type: 'text', data: { text: '和' } },
+    { type: 'face', data: { id: '14' } },
+    { type: 'text', data: { text: '还有' } },
+    { type: 'face', data: { id: '264' } },
+    { type: 'text', data: { text: '！' } },
+  ]);
+  assert.equal(formatIncomingQQFace(179), '[QQ表情:狗头]');
+
+  // 2. 私聊消息 sender.nickname 为空时自动通过 get_stranger_info 补全昵称并解析入站 face
+  const { WebSocketServer } = await import('ws');
+  const { OneBotV11Adapter } = await import('../src/adapters/onebot-v11.js');
+  const obServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise<void>((r) => obServer.once('listening', () => r()));
+  const obPort = (obServer.address() as { port: number }).port;
+
+  let clientWs: import('ws').WebSocket | null = null;
+  const sentActions: Array<{ action: string; params: Record<string, unknown> }> = [];
+  obServer.on('connection', (ws) => {
+    clientWs = ws;
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString()) as { action: string; params: Record<string, unknown>; echo: string };
+      sentActions.push({ action: msg.action, params: msg.params });
+      if (msg.action === 'get_login_info') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, echo: msg.echo, data: { user_id: 300001, nickname: '机器人' } }));
+      } else if (msg.action === 'get_stranger_info') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, echo: msg.echo, data: { user_id: 100000001, nickname: 'Yuu•Akashyc' } }));
+      } else if (msg.action === 'send_private_msg') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, echo: msg.echo, data: { message_id: 9001 } }));
+      }
+    });
+  });
+
+  try {
+    const adapter = new OneBotV11Adapter({
+      accountId: 'acc_test',
+      wsUrl: `ws://127.0.0.1:${obPort}`,
+      expectedBotId: '300001',
+      mediaDeliveryMode: 'upload-base64',
+    });
+    const received: Array<{ senderName: string; text: string }> = [];
+    adapter.onIncoming((ev) => received.push({ senderName: ev.senderName, text: ev.text }));
+
+    const conn = await adapter.connect();
+    assert.equal(conn.ok, true);
+
+    // 模拟 OneBot 发来一条 sender.nickname 为空的私聊 + face 表情
+    clientWs!.send(
+      JSON.stringify({
+        post_type: 'message',
+        message_type: 'private',
+        user_id: 100000001,
+        sender: {},
+        message: [
+          { type: 'text', data: { text: '看表情' } },
+          { type: 'face', data: { id: '179' } },
+        ],
+        message_id: 7001,
+        time: Math.floor(Date.now() / 1000),
+      }),
+    );
+    await delay(80);
+    assert.equal(received.length, 1);
+    assert.equal(received[0].senderName, 'Yuu•Akashyc');
+    assert.equal(received[0].text, '看表情[QQ表情:狗头]');
+
+    // 发送包含 [表情:狗头] 的回复，核实发往 OneBot 的是真实 face 消息段
+    const receipt = await adapter.sendMessage({
+      accountId: 'acc_test',
+      channelType: 'private',
+      channelId: '100000001',
+      text: '收到了[表情:狗头]',
+    });
+    assert.equal(receipt.accepted, true);
+    const sendCall = sentActions.find((a) => a.action === 'send_private_msg');
+    assert.ok(sendCall);
+    assert.deepEqual(sendCall.params.message, [
+      { type: 'text', data: { text: '收到了' } },
+      { type: 'face', data: { id: '179' } },
+    ]);
+
+    await adapter.disconnect();
+  } finally {
+    obServer.close();
+  }
+});
+
+test('入站 QQ 语音条不再为空消息（支持 fetch_ptt_text/get_record）+ Agent MCP 发语音条工具', async () => {
+  const { WebSocketServer } = await import('ws');
+  const obServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise<void>((r) => obServer.once('listening', () => r()));
+  const obPort = (obServer.address() as { port: number }).port;
+
+  let clientWs: import('ws').WebSocket | null = null;
+  const sentOutbound: Array<{ action: string; params: Record<string, unknown> }> = [];
+
+  obServer.on('connection', (ws) => {
+    clientWs = ws;
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString()) as { action: string; params: Record<string, unknown>; echo: string };
+      if (msg.action === 'get_login_info') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, echo: msg.echo, data: { user_id: 300001, nickname: '测试机' } }));
+      } else if (msg.action === 'get_friend_list') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, echo: msg.echo, data: [{ user_id: 100000001, nickname: 'Yuu' }] }));
+      } else if (msg.action === 'get_group_list') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, echo: msg.echo, data: [] }));
+      } else if (msg.action === 'fetch_ptt_text') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, echo: msg.echo, data: { text: '帮我发一条语音吧' } }));
+      } else if (msg.action === 'get_record') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, echo: msg.echo, data: { file: 'C:/tmp/in.wav' } }));
+      } else if (msg.action === 'send_private_msg') {
+        sentOutbound.push({ action: msg.action, params: msg.params });
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, echo: msg.echo, data: { message_id: 9527 } }));
+      }
+    });
+  });
+
+  try {
+    const engine = new DSSQQBridgeEngine({ pacingTimeScale: 0.01, enableTestFixtures: true });
+    await engine.connectExternalOneBot({
+      accountId: 'bot_estrella_main',
+      wsUrl: `ws://127.0.0.1:${obPort}`,
+      expectedBotId: '300001',
+      mediaDeliveryMode: 'upload-base64',
+    });
+    engine.updateSession('private:100000001', { open: true, overrides: { waitMode: 'immediate' } });
+
+    // 1. 模拟用户在 QQ 发送纯语音条（无 text 段）
+    clientWs!.send(
+      JSON.stringify({
+        post_type: 'message',
+        message_type: 'private',
+        user_id: 100000001,
+        sender: { nickname: 'Yuu' },
+        message: [{ type: 'record', data: { file: 'voice_01.amr' } }],
+        message_id: 8001,
+        time: Math.floor(Date.now() / 1000),
+      }),
+    );
+    await delay(650);
+
+    const streamIn = engine.getSnapshot().liveStream.find((m) => m.direction === 'in' && m.sessionId === 'private:100000001');
+    assert.ok(streamIn);
+    assert.ok(streamIn.text.includes('帮我发一条语音吧'), `应包含语音转写而不是空消息，实际：${streamIn.text}`);
+
+    // 2. 模拟 Agent 通过 MCP 工具主动发语音条给 QQ
+    const sendRes = await engine.sendToolMediaToSession({
+      sessionId: 'private:100000001',
+      kind: 'voice',
+      base64: 'UklGRg==',
+    });
+    assert.equal(sendRes.ok, true);
+    const voiceCall = sentOutbound.find((c) => Array.isArray(c.params.message) && (c.params.message as Array<{ type: string }>)[0]?.type === 'record');
+    assert.ok(voiceCall, '应以独立 record 消息段发送给 OneBot');
+
+    await engine.disconnectAccountAdapter('bot_estrella_main');
+  } finally {
+    obServer.close();
+  }
+});
+
+test('自定义表情包采集/检索/发送 + 绑定工作区 + 仅本人可用的 /new 等斜杠命令', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const http = await import('node:http');
+  const { WebSocketServer } = await import('ws');
+
+  // 1. 临时本地 DSH Connector 校验创建会话时收到绑定的 workspaceDir (cwd)
+  let receivedCwd = '';
+  let createdSeq = 0;
+  const dshServer = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(Buffer.from(c));
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (req.url === '/sessions' && req.method === 'POST') {
+      receivedCwd = String(body.cwd || '');
+      createdSeq++;
+      return res.end(JSON.stringify({ ok: true, hostSessionId: `session-ws-${createdSeq}` }));
+    }
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise<void>((r) => dshServer.listen(0, '127.0.0.1', r));
+  const dshPort = (dshServer.address() as { port: number }).port;
+
+  // 2. 临时本地 OneBot v11 校验自定义表情包以 sub_type=1 发送
+  const obServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise<void>((r) => obServer.once('listening', () => r()));
+  const obPort = (obServer.address() as { port: number }).port;
+  const sentMessages: Array<Array<{ type: string; data: Record<string, string> }>> = [];
+  obServer.on('connection', (ws) => {
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString()) as { action: string; params: Record<string, unknown>; echo: string };
+      if (msg.action === 'get_login_info') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, echo: msg.echo, data: { user_id: 300001, nickname: '测试机' } }));
+      } else if (msg.action === 'get_friend_list' || msg.action === 'get_group_list') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, echo: msg.echo, data: [] }));
+      } else if (msg.action === 'send_group_msg' || msg.action === 'send_private_msg') {
+        sentMessages.push(msg.params.message as Array<{ type: string; data: Record<string, string> }>);
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, echo: msg.echo, data: { message_id: 9901 } }));
+      }
+    });
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dss-qq-stk-'));
+  const samplePng = path.join(tmpDir, 'cat.png');
+  fs.writeFileSync(samplePng, Buffer.from('89504e470d0a1a0a', 'hex'));
+
+  try {
+    const engine = new DSSQQBridgeEngine({
+      pacingTimeScale: 0.01,
+      enableTestFixtures: true,
+      stateFilePath: path.join(tmpDir, 'state.json'),
+    });
+    engine.updateRealDriverConfig('dshConnector', { endpointUrl: `http://127.0.0.1:${dshPort}` });
+    engine.switchAccountHostDriver('bot_estrella_main', 'dsh-desktop-connector');
+    engine.updateAccount('bot_estrella_main', { workspaceDir: 'C:/Workspace/MyBoundRepo' });
+    await engine.connectExternalOneBot({
+      accountId: 'bot_estrella_main',
+      wsUrl: `ws://127.0.0.1:${obPort}`,
+      expectedBotId: '300001',
+      mediaDeliveryMode: 'upload-base64',
+    });
+
+    // A. 非本人发送 /new 必须被拦截，不得重置或创建会话
+    const denyRes = await engine.ingestMessage({
+      eventId: 'cmd_deny_1',
+      accountId: 'bot_estrella_main',
+      adapterKind: 'onebot-v11',
+      channelType: 'group',
+      channelId: '10001',
+      channelName: '星空观测社',
+      senderId: '88001',
+      senderName: '群友小林',
+      text: '/new',
+      mentionsBot: true,
+      repliesToBot: false,
+      timestamp: Date.now(),
+    });
+    assert.equal(denyRes.tag, '非本人命令拦截');
+    assert.equal(createdSeq, 0);
+
+    // B. 已核实本人发送 /new：在绑定工作区下新开隔离会话
+    const okRes = await engine.ingestMessage({
+      eventId: 'cmd_ok_1',
+      accountId: 'bot_estrella_main',
+      adapterKind: 'onebot-v11',
+      channelType: 'group',
+      channelId: '10001',
+      channelName: '星空观测社',
+      senderId: '100000001',
+      senderName: '阿尼姆斯',
+      text: '/new',
+      mentionsBot: false,
+      repliesToBot: false,
+      timestamp: Date.now(),
+    });
+    assert.equal(okRes.tag, '本人命令执行');
+    assert.equal(receivedCwd, 'C:/Workspace/MyBoundRepo');
+    const sessAfterNew = engine.getSnapshot().sessions.find((s) => s.sessionId === 'group:10001')!;
+    assert.equal(sessAfterNew.hostBinding.hostSessionId, 'session-ws-1');
+
+    // C. 自定义表情包收藏 -> 检索 -> 作为 QQ 表情(sub_type=1)发送 -> 删除清理
+    const collected = await engine.collectSticker({
+      sessionId: 'group:10001',
+      name: '委屈猫猫',
+      emotion: '委屈',
+      tags: ['猫猫', '卖萌'],
+      imageUrlOrPath: samplePng,
+    });
+    assert.equal(collected.ok, true);
+    assert.ok(collected.sticker?.filePath && fs.existsSync(collected.sticker.filePath));
+
+    const found = engine.searchStickers('猫猫', '委屈');
+    assert.equal(found.length, 1);
+    assert.equal(found[0].name, '委屈猫猫');
+
+    const sentStk = await engine.sendStickerToSession('group:10001', '委屈猫猫');
+    assert.equal(sentStk.ok, true);
+    const stkSeg = sentMessages.find((segs) => segs.some((s) => s.type === 'image' && s.data.sub_type === '1'));
+    assert.ok(stkSeg, '自定义表情应作为 image + sub_type=1 发送给 OneBot');
+
+    assert.equal(engine.deleteSticker(collected.sticker!.id), true);
+    await engine.disconnectAccountAdapter('bot_estrella_main');
+  } finally {
+    obServer.close();
+    dshServer.closeAllConnections?.();
+    dshServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('长文语义分段 + 撤回更正 + 空@等待 + OneBot 重启持久化重连 + 宿主工作区拉取 + 贴表情', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const http = await import('node:http');
+  const { WebSocketServer } = await import('ws');
+
+  // 1. 长文语义分段（保护围栏代码块不被切碎）
+  const longText = `${'第一段是很长很长的内容。'.repeat(18)}\n\n\`\`\`ts\nconst a = 1;\nconst b = 2;\n\`\`\`\n\n${'结尾总结也很长。'.repeat(20)}`;
+  const segs = splitTextSemantically(longText, 120);
+  assert.ok(segs.length >= 3);
+  assert.ok(segs.some((s) => s.includes('```ts') && s.includes('const b = 2;')));
+
+  // 2. 临时 DSH Connector 提供 /workspaces + 临时 OneBot 校验 Token 持久化与 set_msg_emoji_like
+  const dshServer = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (req.url === '/workspaces') {
+      return res.end(
+        JSON.stringify({
+          ok: true,
+          items: [{ workspaceId: 'ws_qq', title: 'QQ', path: 'C:/Workspace/QQ', sessionIds: ['sess_1'] }],
+        }),
+      );
+    }
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise<void>((r) => dshServer.listen(0, '127.0.0.1', r));
+  const dshPort = (dshServer.address() as { port: number }).port;
+
+  const obServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise<void>((r) => obServer.once('listening', () => r()));
+  const obPort = (obServer.address() as { port: number }).port;
+  const authHeaders: string[] = [];
+  let emojiLiked = false;
+
+  obServer.on('connection', (ws, req) => {
+    authHeaders.push(String(req.headers.authorization || ''));
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString()) as { action: string; echo: string };
+      if (msg.action === 'get_login_info') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, echo: msg.echo, data: { user_id: 300001, nickname: '持久机' } }));
+      } else if (msg.action === 'get_friend_list' || msg.action === 'get_group_list') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, echo: msg.echo, data: [] }));
+      } else if (msg.action === 'set_msg_emoji_like') {
+        emojiLiked = true;
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, echo: msg.echo, data: {} }));
+      }
+    });
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dss-qq-persist-'));
+  const statePath = path.join(tmpDir, 'bridge-state.json');
+
+  try {
+    // 第一次启动：连接 OneBot 并保存 Token
+    const engine1 = new DSSQQBridgeEngine({ pacingTimeScale: 0.05, enableTestFixtures: true, stateFilePath: statePath });
+    engine1.updateRealDriverConfig('dshConnector', { endpointUrl: `http://127.0.0.1:${dshPort}` });
+    engine1.switchAccountHostDriver('bot_estrella_main', 'dsh-desktop-connector');
+    const wsList = await engine1.listRemoteHostWorkspaces('bot_estrella_main');
+    assert.equal(wsList.ok, true);
+    assert.equal(wsList.items[0].title, 'QQ');
+
+    const c1 = await engine1.connectExternalOneBot({
+      accountId: 'bot_estrella_main',
+      wsUrl: `ws://127.0.0.1:${obPort}`,
+      accessToken: 'secret-token-xyz',
+      expectedBotId: '300001',
+      mediaDeliveryMode: 'upload-base64',
+      autoReconnect: true,
+    });
+    assert.equal(c1.ok, true);
+
+    // 验证贴表情工具
+    const react = await engine1.reactEmojiToMessage('group:10001', '7788', '76');
+    assert.equal(react.ok, true);
+    assert.equal(emojiLiked, true);
+
+    // 验证空 @ 等待 -> 同一人补句命中
+    const emptyAt = await engine1.ingestMessage({
+      eventId: 'ev_empty_at',
+      accountId: 'bot_estrella_main',
+      adapterKind: 'onebot-v11',
+      channelType: 'group',
+      channelId: '10001',
+      channelName: '星空观测社',
+      senderId: '88001',
+      senderName: '群友小林',
+      text: '',
+      mentionsBot: true,
+      repliesToBot: false,
+      timestamp: Date.now(),
+    });
+    assert.equal(emptyAt.tag, '等待连发');
+
+    const followSentence = await engine1.ingestMessage({
+      eventId: 'ev_follow_after_empty',
+      accountId: 'bot_estrella_main',
+      adapterKind: 'onebot-v11',
+      channelType: 'group',
+      channelId: '10001',
+      channelName: '星空观测社',
+      senderId: '88001',
+      senderName: '群友小林',
+      text: '刚才想问今晚天气怎么样',
+      mentionsBot: false,
+      repliesToBot: false,
+      timestamp: Date.now(),
+    });
+    assert.equal(followSentence.accepted, true);
+    // 撤回刚发的缓冲消息，验证能从队列剔除
+    assert.equal(engine1.handleMessageRecall('group:10001', 'ev_follow_after_empty'), true);
+    await engine1.disconnectAccountAdapter('bot_estrella_main');
+
+    // 第二次启动（模拟重启）：从磁盘加载配置与独立凭据文件并自动恢复 OneBot 连接
+    const engine2 = new DSSQQBridgeEngine({ stateFilePath: statePath });
+    await engine2.restoreSavedConnections();
+    const acc2 = engine2.getSnapshot().accounts.find((a) => a.accountId === 'bot_estrella_main')!;
+    assert.equal(acc2.connected, true);
+    assert.equal(authHeaders[authHeaders.length - 1], 'Bearer secret-token-xyz');
+    await engine2.disconnectAccountAdapter('bot_estrella_main');
+  } finally {
+    obServer.close();
+    dshServer.closeAllConnections?.();
+    dshServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('流式多步骤过渡句实时推送（SSE /turn-stream）+ 同群并发轮次串行防串台', async () => {
+  const http = await import('node:http');
+  let activeTurns = 0;
+  let maxConcurrentTurns = 0;
+  const dshServer = http.createServer(async (req, res) => {
+    const url = req.url || '/';
+    if (req.method === 'GET' && url === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, sessionControllerReady: true, supportsTurnStream: true }));
+      return;
+    }
+    if (req.method === 'POST' && url === '/sessions') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, hostSessionId: 'dsh_stream_sess_1', title: 'QQ群流式测试' }));
+      return;
+    }
+    if (req.method === 'POST' && url.includes('/turn-stream')) {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { text?: string };
+      activeTurns++;
+      maxConcurrentTurns = Math.max(maxConcurrentTurns, activeTurns);
+
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      });
+
+      if (body.text?.includes('画一张全身图')) {
+        res.write(`data: ${JSON.stringify({ type: 'step', seq: 11, text: '阿尼姆斯，我先看看那套衣服。' })}\n\n`);
+        await new Promise((r) => setTimeout(r, 80));
+        res.write(`data: ${JSON.stringify({ type: 'step', seq: 12, text: '看清啦，是红玫瑰配黑蕾丝。' })}\n\n`);
+        await new Promise((r) => setTimeout(r, 80));
+        res.write(`data: ${JSON.stringify({ type: 'done', replyText: '画好啦！', streamedCount: 2 })}\n\n`);
+      } else {
+        await new Promise((r) => setTimeout(r, 30));
+        res.write(`data: ${JSON.stringify({ type: 'done', replyText: 'Endorphin 你好，我在的！', streamedCount: 0 })}\n\n`);
+      }
+      activeTurns--;
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => dshServer.listen(0, '127.0.0.1', () => resolve()));
+  const dshPort = (dshServer.address() as { port: number }).port;
+
+  try {
+    const engine = new DSSQQBridgeEngine({ pacingTimeScale: 0 });
+    engine.updateRealDriverConfig('dshConnector', { endpointUrl: `http://127.0.0.1:${dshPort}` });
+    const acc = engine.addAccount({
+      remark: '流式测试号',
+      adapterKind: 'onebot-v11',
+      botSelfId: '300000001',
+      botDisplayName: '星见',
+      driverId: 'dsh-desktop-connector',
+      workspaceDir: 'C:\\Workspace\\QQ',
+      agentName: 'Default-Agent',
+      soulId: null,
+    });
+    engine.setOwnerBinding(acc.accountId, 'private', '100000001', '阿尼姆斯');
+    const sess = engine.createManualSession({
+      accountId: acc.accountId,
+      channelType: 'group',
+      channelId: '200000001',
+      name: '轮匠协会',
+    })!;
+    engine.updateSession(sess.sessionId, {
+      open: true,
+      overrides: { multiStepReply: true },
+    });
+
+    // 同时发起两轮：本人画图（耗时160ms且含2句过渡句）+ 群友 Endorphin 紧接着发消息
+    const p1 = engine.ingestMessage({
+      eventId: 'ev_owner_draw',
+      accountId: acc.accountId,
+      adapterKind: 'onebot-v11',
+      channelType: 'group',
+      channelId: '200000001',
+      channelName: '轮匠协会',
+      senderId: '100000001',
+      senderName: '测试用户',
+      text: '参考这张图画一张全身图',
+      mentionsBot: true,
+      repliesToBot: false,
+      timestamp: Date.now(),
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    const p2 = engine.ingestMessage({
+      eventId: 'ev_endorphin',
+      accountId: acc.accountId,
+      adapterKind: 'onebot-v11',
+      channelType: 'group',
+      channelId: '200000001',
+      channelName: '轮匠协会',
+      senderId: '974165433',
+      senderName: 'Endorphin',
+      text: '星见在吗？',
+      mentionsBot: true,
+      repliesToBot: false,
+      timestamp: Date.now(),
+    });
+
+    await Promise.all([p1, p2]);
+    // 严格串行：同群绝不允许两轮并发重叠
+    assert.equal(maxConcurrentTurns, 1);
+
+    const outMsgs = engine.getSnapshot().liveStream.filter((m) => m.direction === 'out').map((m) => ({
+      tag: m.tag,
+      text: m.text,
+    }));
+    // 验证两句过渡句均实时发出、无重复，且最终回复和 Endorphin 的回复顺序正确、不串台
+    assert.deepEqual(
+      outMsgs.map((m) => m.text),
+      [
+        '阿尼姆斯，我先看看那套衣服。',
+        '看清啦，是红玫瑰配黑蕾丝。',
+        '画好啦！',
+        'Endorphin 你好，我在的！',
+      ],
+    );
+    assert.equal(outMsgs[0].tag, '过渡句已发');
+    assert.equal(outMsgs[1].tag, '过渡句已发');
+    assert.equal(outMsgs[2].tag, '回复已发');
+    assert.equal(outMsgs[3].tag, '回复已发');
+  } finally {
+    dshServer.closeAllConnections?.();
+    dshServer.close();
+  }
+});
+
+test('入站多模态图片直喂 + 急停/叫停原生中断 DSH 回合 + 24h 跨重启去重 + 白名单与备注分组收藏', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const http = await import('node:http');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dss-qq-v4-'));
+  const statePath = path.join(tmpDir, 'bridge-state.json');
+  const sampleImg = path.join(tmpDir, 'dress.png');
+  fs.writeFileSync(sampleImg, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+
+  let receivedImagesCount = 0;
+  let cancelCalls = 0;
+  const dshServer = http.createServer(async (req, res) => {
+    const url = req.url || '/';
+    if (req.method === 'POST' && url === '/sessions') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, hostSessionId: 'dsh_mm_sess_1', title: '多模态测试' }));
+      return;
+    }
+    if (req.method === 'POST' && url.includes('/cancel')) {
+      cancelCalls++;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.method === 'POST' && url.includes('/turn')) {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { images?: unknown[] };
+      receivedImagesCount += body.images?.length ?? 0;
+      if (url.includes('/turn-stream')) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+        res.write(`data: ${JSON.stringify({ type: 'done', replyText: '我看见这张裙子啦！' })}\n\n`);
+        res.end();
+      } else {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, replyText: '我看见这张裙子啦！' }));
+      }
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => dshServer.listen(0, '127.0.0.1', () => resolve()));
+  const dshPort = (dshServer.address() as { port: number }).port;
+
+  try {
+    const engine1 = new DSSQQBridgeEngine({ stateFilePath: statePath, pacingTimeScale: 0 });
+    engine1.updateRealDriverConfig('dshConnector', { endpointUrl: `http://127.0.0.1:${dshPort}` });
+    const acc = engine1.addAccount({
+      remark: '多模态测试号',
+      adapterKind: 'sandbox',
+      botSelfId: '300000001',
+      botDisplayName: '星见',
+      driverId: 'dsh-desktop-connector',
+      workspaceDir: tmpDir,
+      agentName: 'Default-Agent',
+      soulId: null,
+    });
+    engine1.setOwnerBinding(acc.accountId, 'private', '100000001', '阿尼姆斯');
+    const sess = engine1.createManualSession({
+      accountId: acc.accountId,
+      channelType: 'group',
+      channelId: '200000001',
+      name: '测试群',
+    })!;
+    engine1.updateSession(sess.sessionId, {
+      open: true,
+      remark: '轮匠核心群',
+      groupTag: '常用群',
+      favorite: true,
+      allowedMembers: ['88001'],
+      overrides: { visionAutoUnderstand: true },
+    });
+
+    // 1) 白名单门禁：非白名单成员被拒，本人与白名单成员放行
+    const blocked = await engine1.ingestMessage({
+      eventId: 'ev_unlisted',
+      accountId: acc.accountId,
+      adapterKind: 'sandbox',
+      channelType: 'group',
+      channelId: '200000001',
+      channelName: '测试群',
+      senderId: '99999',
+      senderName: '路人',
+      text: '你好',
+      mentionsBot: true,
+      repliesToBot: false,
+      timestamp: Date.now(),
+    });
+    assert.equal(blocked.accepted, false);
+
+    // 2) 本人发图：多模态图片直喂给 DSH
+    const imgTurn = await engine1.ingestMessage({
+      eventId: 'ev_owner_img_1',
+      accountId: acc.accountId,
+      adapterKind: 'sandbox',
+      channelType: 'group',
+      channelId: '200000001',
+      channelName: '测试群',
+      senderId: '100000001',
+      senderName: '测试用户',
+      text: '看看这件衣服',
+      mentionsBot: true,
+      repliesToBot: false,
+      mediaType: 'image',
+      mediaLocalPath: sampleImg,
+      mediaMimeType: 'image/png',
+      mediaSizeBytes: 8,
+      timestamp: Date.now(),
+    });
+    assert.equal(imgTurn.accepted, true);
+    assert.equal(receivedImagesCount, 1);
+
+    // 3) 本人叫停与全局急停均触发原生 /cancel
+    await engine1.ingestMessage({
+      eventId: 'ev_owner_stop',
+      accountId: acc.accountId,
+      adapterKind: 'sandbox',
+      channelType: 'group',
+      channelId: '200000001',
+      channelName: '测试群',
+      senderId: '100000001',
+      senderName: '测试用户',
+      text: '别发了',
+      mentionsBot: false,
+      repliesToBot: false,
+      timestamp: Date.now(),
+    });
+    assert.ok(cancelCalls >= 1);
+    engine1.setGlobalEnabled(false);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(cancelCalls >= 2);
+    engine1.setGlobalEnabled(true);
+
+    // 4) 模拟重启：24h 去重文件拦截已处理过的 ev_owner_img_1，且备注/分组/收藏已持久化
+    const engine2 = new DSSQQBridgeEngine({ stateFilePath: statePath, pacingTimeScale: 0 });
+    const persistedSess = engine2.getSnapshot().sessions.find((s) => s.sessionId === 'group:200000001')!;
+    assert.equal(persistedSess.remark, '轮匠核心群');
+    assert.equal(persistedSess.groupTag, '常用群');
+    assert.equal(persistedSess.favorite, true);
+
+    const dupAfterRestart = await engine2.ingestMessage({
+      eventId: 'ev_owner_img_1',
+      accountId: acc.accountId,
+      adapterKind: 'sandbox',
+      channelType: 'group',
+      channelId: '200000001',
+      channelName: '测试群',
+      senderId: '100000001',
+      senderName: '测试用户',
+      text: '重复推送测试',
+      mentionsBot: true,
+      repliesToBot: false,
+      timestamp: Date.now(),
+    });
+    assert.equal(dupAfterRestart.accepted, false);
+    assert.ok(dupAfterRestart.detail.includes('去重'));
+  } finally {
+    dshServer.closeAllConnections?.();
+    dshServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

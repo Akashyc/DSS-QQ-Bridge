@@ -1,0 +1,434 @@
+/**
+ * DSS-QQ-Bridge 核心协议与数据结构
+ * 严格对应 DSS-Soul-Docs/02-业务模块/07-QQ桥接/架构设计.md
+ */
+
+export type AdapterKind = 'sandbox' | 'onebot-v11' | 'official-sdk';
+export type MediaDeliveryMode = 'local-path' | 'upload-base64';
+export type ChannelType = 'private' | 'group';
+export type GroupParticipationMode = 'silent' | 'mention' | 'continuous' | 'natural';
+export type WaitMode = 'adaptive' | 'fixed' | 'immediate';
+export type VoiceReplyPolicy = 'off' | 'explicit' | 'short-auto';
+export type ImageReplyPolicy = 'off' | 'explicit' | 'auto';
+export type LongTextPolicy = 'single' | 'segmented';
+export type PermissionAudience = 'owner-only' | 'selected' | 'allowed-members';
+export type TemplateId =
+  | 'private-companion'
+  | 'close-group'
+  | 'normal-group'
+  | 'work-assistant'
+  | 'fully-silent';
+
+/** 宿主驱动能力声明矩阵 */
+export interface HostCapabilityManifest {
+  driverId: string;
+  hostType: 'dsh' | 'codex' | 'cli-generic';
+  displayName: string;
+  runtimeKind: 'persistent' | 'ephemeral-cli';
+  supportsIntermediateSteps: boolean;
+  supportsNativeCancel: boolean;
+  supportsNativeMultimodal: boolean;
+  toolExecutionMode: 'host-mcp' | 'bridge-structured';
+  notes: string;
+}
+
+/** 宿主驱动 5 个最小接口的标准结构 */
+export interface HostProbeResult {
+  online: boolean;
+  authenticated: boolean;
+  agentReady: boolean;
+  soulReady: boolean;
+  capabilities: HostCapabilityManifest;
+  reason?: string;
+}
+
+export interface HostTurnInput {
+  sessionKey: string;
+  channelType: ChannelType;
+  channelId: string;
+  channelName: string;
+  speakerId: string;
+  speakerDisplayName: string;
+  /** 本人自定义称呼（可选，如「阿尼姆斯」）；留空时本人不传 QQ 网名，交给宿主按默认称呼回应 */
+  ownerDisplayName?: string;
+  isOwner: boolean;
+  messages: Array<{
+    messageId: string;
+    text: string;
+    timestamp: number;
+    mediaType?: 'image' | 'voice';
+    transcriptOrCaption?: string;
+    mediaLocalPath?: string;
+    mediaMimeType?: string;
+    mediaUrl?: string;
+  }>;
+  /** 已获准且在大小上限内的入站图片（支持宿主原生多模态直喂） */
+  images?: Array<{
+    localPath?: string;
+    url?: string;
+    mimeType?: string;
+  }>;
+  quotedMessage?: {
+    messageId: string;
+    senderName: string;
+    text: string;
+    verifiedSameGroup: boolean;
+    mediaLocalPath?: string;
+    mediaMimeType?: string;
+    mediaUrl?: string;
+  };
+  allowedCapabilities: {
+    voice: boolean;
+    imagePicker: boolean;
+    webSearch: boolean;
+    imageGen: boolean;
+    videoGen: boolean;
+  };
+  soulId?: string;
+  allowIntermediateSteps: boolean;
+  onIntermediateStep?: (transitionText: string) => void;
+}
+
+export interface HostActionRequest {
+  type: 'web-search' | 'image-gen' | 'video-gen' | 'send-sticker';
+  prompt: string;
+  assetTag?: string;
+}
+
+export interface HostMediaAttachment {
+  kind: 'voice' | 'image' | 'video';
+  localPath?: string;
+  base64?: string;
+}
+
+export interface HostTurnResult {
+  turnId: string;
+  status: 'completed' | 'cancelled' | 'failed';
+  replyText?: string;
+  voiceShortLine?: string;
+  stickerId?: string;
+  mediaFiles?: HostMediaAttachment[];
+  actionRequest?: HostActionRequest;
+  staySilent?: boolean;
+  error?: string;
+}
+
+/** 会话可继承偏好（4 组核心流畅度配置） */
+export interface SessionPreferences {
+  // 2. 对话节奏
+  participationMode: GroupParticipationMode;
+  triggers: {
+    atBot: boolean;
+    replyBot: boolean;
+    wakeWords: boolean;
+    poke: boolean;
+  };
+  wakeWordList: string[];
+  emptyAtWaitSec: number;
+  waitMode: WaitMode;
+  baseWaitSec: number;
+  incompleteExtraWaitSec: number;
+  maxMergeWaitSec: number;
+  followUpWindowSec: number;
+  followUpMaxTurns: number;
+  naturalWindowSec: number;
+  naturalMaxMsgs: number;
+  naturalIntervalMin: number;
+  multiStepReply: boolean;
+
+  // 3. 表达与理解
+  quoteOriginal: boolean;
+  atSender: boolean;
+  longText: LongTextPolicy;
+  voiceReply: VoiceReplyPolicy;
+  voiceShortMaxChars: number;
+  imageReply: ImageReplyPolicy;
+  asrAutoTranscribe: boolean;
+  visionAutoUnderstand: boolean;
+  nativeMarkdown: boolean;
+  pokeBack: boolean;
+
+  // 4. 边界与环境
+  webSearchEnabled: boolean;
+  imageGenEnabled: boolean;
+  videoGenEnabled: boolean;
+  dndEnabled: boolean;
+  dndStart: string; // HH:mm
+  dndEnd: string; // HH:mm
+  rateLimitPerMinute: number; // 0 = 不附加本地限制
+}
+
+/** 单会话例外覆盖：undefined 表示“跟随上层” */
+export type SessionPreferenceOverrides = Partial<{
+  [K in keyof SessionPreferences]: SessionPreferences[K] | undefined;
+}>;
+
+export type ConfigSource = 'session-override' | 'template' | 'account-default';
+
+export interface ResolvedField<T> {
+  value: T;
+  source: ConfigSource;
+  sourceLabel: string;
+  effectiveValue: T;
+  degradedReason?: string;
+}
+
+export type ResolvedSessionPreferences = {
+  [K in keyof SessionPreferences]: ResolvedField<SessionPreferences[K]>;
+};
+
+export interface HostSessionBinding {
+  sessionId: string; // e.g. "group:10001"
+  accountId: string;
+  driverId: string;
+  hostSessionId: string | null;
+  /** 宿主会话的可读标题（如「QQ 私聊」「QQ 群聊」），界面优先展示名称而非 ID */
+  hostSessionTitle?: string;
+  isolated: boolean;
+  boundAt: number | null;
+  lastTurnAt: number | null;
+  turnCount: number;
+  status: 'bound' | 'pending-first-turn' | 'unbound';
+  note?: string;
+}
+
+export interface LocalDshProfileInfo {
+  name: string;
+  path: string;
+  exists: boolean;
+}
+
+export interface RuleSimulationInput {
+  sessionId: string;
+  senderRole: 'owner' | 'friend' | 'bot' | 'blocked';
+  text: string;
+  mentionsBot: boolean;
+  repliesToBot: boolean;
+  inFollowUpWindow: boolean;
+  hasSameGroupQuote: boolean;
+  onlyAtEvents?: boolean;
+}
+
+export interface RuleSimulationResult {
+  bridgeDecision: { allowed: boolean; tag: string; reason: string };
+  hostPayloadPreview: string;
+  taskAndDeliveryPreview: string;
+}
+
+export interface SessionConfig {
+  sessionId: string; // e.g. "group:10001" or "private:20001"
+  accountId: string;
+  channelType: ChannelType;
+  channelId: string;
+  name: string;
+  /** 本机备注名（仅用于查找与展示，不改 QQ 名片） */
+  remark?: string;
+  /** 本机分组标签（如 常用群 / 好友 / 测试） */
+  groupTag?: string;
+  /** 是否置顶收藏 */
+  favorite?: boolean;
+  open: boolean;
+  paused: boolean;
+  templateId: TemplateId | null;
+  overrides: SessionPreferenceOverrides;
+  allowedMembers: string[]; // 空数组表示本群获准成员（open=true 时）
+  blockedMembers: string[];
+  botMembers: string[]; // is_bot 降权名单
+  permissions: {
+    voice: PermissionAudience;
+    imagePicker: PermissionAudience;
+    webSearch: PermissionAudience;
+    // 生图与视频硬性限定仅本人，不可放宽
+    imageGen: 'owner-only';
+    videoGen: 'owner-only';
+  };
+}
+
+export interface PendingGroupApproval {
+  requestId: string;
+  accountId: string;
+  channelId: string;
+  groupName: string;
+  requestedBy: string;
+  requestedAt: number;
+  status: 'pending' | 'approved' | 'rejected';
+}
+
+export interface OwnerBindChallenge {
+  code: string;
+  accountId: string;
+  expiresAt: number;
+  used: boolean;
+}
+
+export interface AccountConfig {
+  accountId: string;
+  remark: string;
+  adapterKind: AdapterKind;
+  botSelfId: string;
+  botDisplayName: string;
+  connected: boolean;
+  paused: boolean;
+  driverId: string;
+  /** 绑定的宿主工作区 ID（来自宿主工作区列表）与展示名称 */
+  workspaceId?: string;
+  workspaceName?: string;
+  /** 绑定的宿主工作区绝对路径：自动建会话与 /new 命令将在此工作区下创建隔离会话 */
+  workspaceDir: string;
+  /** 重启或掉线后是否自动按已保存配置重连 */
+  autoReconnect?: boolean;
+  agentName: string;
+  soulId: string | null;
+  /** 本人称呼（可选，如「阿尼姆斯」）；留空时本人发消息不带 QQ 网名，让 Agent 沿用对你的习惯称呼 */
+  ownerDisplayName?: string;
+  ownerBindings: Record<string, string>; // key: "private" or groupId -> owner userId
+  officialSdkConfig?: {
+    appId: string;
+    hasSecret: boolean;
+    sandboxMode: boolean;
+  };
+  onebotConfig?: {
+    wsUrl: string;
+    accessToken?: string;
+    expectedBotId: string;
+    mediaDeliveryMode: MediaDeliveryMode;
+  };
+  defaults: {
+    private: SessionPreferences;
+    group: SessionPreferences;
+  };
+  capabilities: {
+    canReceivePlainGroupMsg: boolean;
+    canSendVoice: boolean;
+    canSendImage: boolean;
+    canSendVideo: boolean;
+    supportsNativeMarkdown: boolean;
+    supportsPoke: boolean;
+    approvedVoiceName: string | null;
+    approvedImageWorkflow: string | null;
+    approvedVideoWorkflow: string | null;
+  };
+}
+
+export interface IncomingMessageEvent {
+  eventId: string;
+  accountId: string;
+  adapterKind: AdapterKind;
+  channelType: ChannelType;
+  channelId: string;
+  channelName: string;
+  senderId: string;
+  senderName: string;
+  senderIsBotHint?: boolean;
+  text: string;
+  mentionsBot: boolean;
+  repliesToBot: boolean;
+  isPoke?: boolean;
+  mediaType?: 'image' | 'voice';
+  mediaSizeBytes?: number;
+  mediaDescription?: string;
+  mediaUrl?: string;
+  mediaFile?: string;
+  mediaLocalPath?: string;
+  mediaMimeType?: string;
+  isStickerHint?: boolean;
+  quotedMessage?: {
+    messageId: string;
+    senderId: string;
+    senderName: string;
+    text: string;
+    channelId: string;
+    mediaLocalPath?: string;
+    mediaMimeType?: string;
+    mediaUrl?: string;
+  };
+  timestamp: number;
+  isBackfill?: boolean;
+}
+
+export type StreamDecisionTag =
+  | '已接话'
+  | '等待连发'
+  | '未开放跳过'
+  | '未点名跳过'
+  | '机器人降权'
+  | '免打扰拦截'
+  | '限频拦截'
+  | '已急停拦截'
+  | '本人绑定核验'
+  | '本人命令执行'
+  | '非本人命令拦截'
+  | '群放行申请'
+  | '本人叫停投递'
+  | '过渡句已发'
+  | '回复已发'
+  | '重任务排队';
+
+export interface LiveStreamItem {
+  id: string;
+  timestamp: number;
+  accountId: string;
+  sessionId: string;
+  direction: 'in' | 'out' | 'system';
+  senderId: string;
+  senderName: string;
+  text: string;
+  tag: StreamDecisionTag;
+  detail?: string;
+  mediaBadge?: string;
+}
+
+export interface DiagnosticRecord {
+  id: string;
+  timestamp: number;
+  accountId: string;
+  sessionId: string;
+  stage: 'ingest' | 'gate' | 'pacing' | 'host' | 'task' | 'delivery';
+  outcome: 'passed' | 'skipped' | 'blocked' | 'delivered' | 'failed' | 'cancelled';
+  reasonCode: string;
+  summary: string;
+  latencyMs?: number;
+}
+
+export type CreativeTaskType = 'image-gen' | 'video-gen';
+export type CreativeTaskProgress = 'queued' | 'running' | 'completed' | 'failed';
+export type DeliveryStatus = 'pending' | 'paused-ambiguous' | 'cancelled' | 'delivered' | 'unknown';
+
+export interface CreativeTask {
+  taskId: string;
+  accountId: string;
+  sessionId: string;
+  channelType: ChannelType;
+  channelId: string;
+  initiatorId: string;
+  type: CreativeTaskType;
+  prompt: string;
+  progress: CreativeTaskProgress;
+  deliveryStatus: DeliveryStatus;
+  createdAt: number;
+  updatedAt: number;
+  outputSummary?: string;
+  cancelReason?: string;
+}
+
+export interface StickerItem {
+  id: string;
+  name: string;
+  character: string;
+  emotion: string;
+  tags: string[];
+  emojiPreview: string;
+  /** 本机保存的真实自定义表情图片路径（.png / .jpg / .gif / .webp） */
+  filePath?: string;
+  sourceSessionId?: string;
+  createdAt?: number;
+}
+
+export interface HostMigrationDiff {
+  fromDriver: HostCapabilityManifest;
+  toDriver: HostCapabilityManifest;
+  preservedSessionsCount: number;
+  degradedFeatures: Array<{ feature: string; reason: string }>;
+  unlockedFeatures: Array<{ feature: string; note: string }>;
+  requiresReconfirm: string[];
+}
