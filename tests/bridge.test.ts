@@ -1432,7 +1432,7 @@ rl.on('line', (line) => {
   }
 });
 
-test('Agent 主动搜表情（在线检索 + QQ收藏夹同步）与内容 SHA-256 自主收藏去重', async () => {
+test('本机表情包文件夹批量导入 + 多图 Buffer 批量导入 + QQ收藏夹同步与内容 SHA-256 去重', async () => {
   const fs = await import('node:fs');
   const os = await import('node:os');
   const path = await import('node:path');
@@ -1440,32 +1440,21 @@ test('Agent 主动搜表情（在线检索 + QQ收藏夹同步）与内容 SHA-2
   const { WebSocketServer } = await import('ws');
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dss-qq-stk-'));
-  const imgBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02]);
+  const packDir = path.join(tmpDir, 'my-stickers');
+  const happyDir = path.join(packDir, '开心');
+  fs.mkdirSync(happyDir, { recursive: true });
+  const imgA = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02]);
+  const imgB = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x03, 0x04]);
+  const imgC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x05, 0x06]);
+  fs.writeFileSync(path.join(happyDir, '开心鸭鸭.png'), imgA);
+  fs.writeFileSync(path.join(packDir, '摆烂小狗.gif'), imgB);
 
-  const mockSearchServer = http.createServer((req, res) => {
-    const url = req.url || '/';
-    if (url.startsWith('/search')) {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          items: [
-            { url: `http://127.0.0.1:${searchPort}/img/bailan.png`, title: '摆烂小狗' },
-            { url: `http://127.0.0.1:${searchPort}/img/happy.png`, title: '开心鸭鸭' },
-          ],
-        }),
-      );
-      return;
-    }
-    if (url.startsWith('/img/')) {
-      res.writeHead(200, { 'Content-Type': 'image/png' });
-      res.end(imgBytes);
-      return;
-    }
-    res.writeHead(404);
-    res.end();
+  const imgServer = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'image/png' });
+    res.end(imgA);
   });
-  await new Promise<void>((resolve) => mockSearchServer.listen(0, '127.0.0.1', () => resolve()));
-  const searchPort = (mockSearchServer.address() as { port: number }).port;
+  await new Promise<void>((resolve) => imgServer.listen(0, '127.0.0.1', () => resolve()));
+  const imgPort = (imgServer.address() as { port: number }).port;
 
   const obServer = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   await new Promise<void>((resolve) => obServer.once('listening', () => resolve()));
@@ -1476,7 +1465,7 @@ test('Agent 主动搜表情（在线检索 + QQ收藏夹同步）与内容 SHA-2
       if (req.action === 'get_login_info') {
         ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: { user_id: 300000001, nickname: '星见' }, echo: req.echo }));
       } else if (req.action === 'fetch_custom_face') {
-        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: [`http://127.0.0.1:${searchPort}/img/fav1.png`], echo: req.echo }));
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: [`http://127.0.0.1:${imgPort}/fav1.png`], echo: req.echo }));
       } else {
         ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: [], echo: req.echo }));
       }
@@ -1489,7 +1478,6 @@ test('Agent 主动搜表情（在线检索 + QQ收藏夹同步）与内容 SHA-2
       enableTestFixtures: true,
       pacingTimeScale: 0,
     });
-    engine.updateStickerSearchConfig({ customEndpointUrl: `http://127.0.0.1:${searchPort}/search?q={query}` });
     await engine.connectExternalOneBot({
       accountId: 'bot_estrella_main',
       wsUrl: `ws://127.0.0.1:${obPort}`,
@@ -1498,40 +1486,55 @@ test('Agent 主动搜表情（在线检索 + QQ收藏夹同步）与内容 SHA-2
       autoReconnect: false,
     });
 
-    // 1) 在线搜索表情包
-    const online = await engine.discoverStickers({ query: '摆烂', source: 'online', limit: 5 });
-    assert.equal(online.ok, true);
-    assert.equal(online.items.length, 2);
+    // 1) 本机表情包文件夹批量扫描导入（自动用子文件夹名「开心」做情绪标签）
+    const folderRes = engine.importStickersFromFolder({
+      folderPath: packDir,
+      recursive: true,
+      saveAsLocalFolder: true,
+    });
+    assert.equal(folderRes.ok, true);
+    assert.equal(folderRes.added, 2);
+    const happyStk = engine.searchStickers('开心鸭鸭')[0];
+    assert.ok(happyStk);
+    assert.equal(happyStk.emotion, '开心');
 
-    // 2) 从机器人 QQ 收藏夹拉取已有表情
+    // 2) 本地多图批量上传导入（1 张新图 + 1 张与文件夹内完全同内容的图 -> 自动去重）
+    const filesRes = engine.importStickersFromBuffers({
+      files: [
+        { filename: '委屈猫猫.png', dataBase64: imgC.toString('base64'), subfolder: '委屈' },
+        { filename: '重复鸭鸭.png', dataBase64: imgA.toString('base64') },
+      ],
+    });
+    assert.equal(filesRes.ok, true);
+    assert.equal(filesRes.added, 1);
+    assert.equal(filesRes.skippedDup, 1);
+
+    // 3) Agent 主动从本机表情包目录按关键词挑图 + 从机器人 QQ 收藏夹拉取
+    const localFound = await engine.discoverStickers({ query: '摆烂', source: 'local-folder', limit: 5 });
+    assert.equal(localFound.ok, true);
+    assert.equal(localFound.items.length, 1);
+    assert.equal(localFound.items[0].title, '摆烂小狗');
+
     const favs = await engine.discoverStickers({ source: 'qq-favorites', limit: 5 });
     assert.equal(favs.ok, true);
     assert.equal(favs.items.length, 1);
 
-    // 3) Agent 自主收藏 + 内容哈希自动去重
-    const beforeCount = engine.getSnapshot().stickers.length;
-    const c1 = await engine.collectSticker({
-      name: '摆烂小狗',
-      emotion: '摆烂',
-      imageUrlOrPath: online.items[0].url,
+    // 4) Agent 收藏 QQ 收藏夹里与 imgA 字节相同的图 -> 自动去重命中已有表情
+    const dupCollect = await engine.collectSticker({
+      name: 'QQ收藏重复图',
+      emotion: '开心',
+      imageUrlOrPath: favs.items[0].url,
     });
-    assert.equal(c1.ok, true);
-    const c2 = await engine.collectSticker({
-      name: '摆烂小狗重复图',
-      emotion: '摆烂',
-      imageUrlOrPath: favs.items[0].url, // 内容字节相同
-    });
-    assert.equal(c2.ok, true);
-    assert.equal(c2.sticker?.id, c1.sticker?.id);
-    assert.ok(c2.detail.includes('去重'));
-    assert.equal(engine.getSnapshot().stickers.length, beforeCount + 1);
+    assert.equal(dupCollect.ok, true);
+    assert.equal(dupCollect.sticker?.id, happyStk.id);
+    assert.ok(dupCollect.detail.includes('去重'));
 
     await engine.disconnectAccountAdapter('bot_estrella_main');
   } finally {
     for (const c of obServer.clients) c.terminate();
     obServer.close();
-    mockSearchServer.closeAllConnections?.();
-    mockSearchServer.close();
+    imgServer.closeAllConnections?.();
+    imgServer.close();
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 });

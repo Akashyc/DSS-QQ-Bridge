@@ -66,7 +66,7 @@ export class DSSQQBridgeEngine {
   private liveStreamEnabled = true;
   private readonly liveStreamMaxItems = 250;
   private asrFallbackConfig = { enabled: false, endpointUrl: '', model: 'FunAudioLLM/SenseVoiceSmall' };
-  private stickerSearchConfig = { customEndpointUrl: '', apihzId: '' };
+  private stickerSearchConfig = { localFolderPath: '', customEndpointUrl: '' };
   private credentials: LocalCredentialsMap = { onebotTokens: {}, officialSecrets: {} };
 
   private readonly dshConnectorDriver = new DshConnectorDriver();
@@ -440,7 +440,6 @@ export class DSSQQBridgeEngine {
       },
       stickerSearchConfig: {
         ...this.stickerSearchConfig,
-        hasApihzKey: Boolean(this.credentials.apihzKey),
       },
       localDshProfiles: scanLocalDshProfiles(),
       drivers,
@@ -1149,30 +1148,221 @@ export class DSSQQBridgeEngine {
     return { ok: true, sticker: item, detail: `已收藏自定义表情「${item.name}」(id=${item.id})` };
   }
 
-  updateStickerSearchConfig(patch: { customEndpointUrl?: string; apihzId?: string; apihzKey?: string }): void {
+  updateStickerSearchConfig(patch: { localFolderPath?: string; customEndpointUrl?: string }): void {
+    if (patch.localFolderPath !== undefined) this.stickerSearchConfig.localFolderPath = patch.localFolderPath.trim();
     if (patch.customEndpointUrl !== undefined) this.stickerSearchConfig.customEndpointUrl = patch.customEndpointUrl.trim();
-    if (patch.apihzId !== undefined) this.stickerSearchConfig.apihzId = patch.apihzId.trim();
-    if (patch.apihzKey !== undefined) {
-      this.credentials.apihzKey = patch.apihzKey.trim() || undefined;
-      this.stateStore?.saveCredentials(this.credentials);
-    }
     this.persistState();
     this.emit('state', this.getSnapshot());
   }
 
+  /** 构建当前表情库的 SHA-256 集合，用于批量导入快速去重 */
+  private buildExistingStickerHashes(): Set<string> {
+    const hashes = new Set<string>();
+    for (const s of this.stickers) {
+      if (!s.filePath || !fs.existsSync(s.filePath)) continue;
+      try {
+        hashes.add(crypto.createHash('sha256').update(fs.readFileSync(s.filePath)).digest('hex'));
+      } catch {
+        // ignore
+      }
+    }
+    return hashes;
+  }
+
+  /** 批量导入本机上传的图片/动图文件到自定义表情包库（自动按内容 SHA-256 去重） */
+  importStickersFromBuffers(params: {
+    files: Array<{ filename: string; dataBase64: string; subfolder?: string }>;
+    defaultCharacter?: string;
+    defaultEmotion?: string;
+  }): { ok: boolean; added: number; skippedDup: number; skippedInvalid: number; detail: string } {
+    const allowedExt = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
+    const maxBytes = 16 * 1024 * 1024;
+    fs.mkdirSync(this.stickersDir, { recursive: true });
+
+    const existingHashes = this.buildExistingStickerHashes();
+    let added = 0;
+    let skippedDup = 0;
+    let skippedInvalid = 0;
+
+    for (const f of params.files || []) {
+      const ext = path.extname(f.filename || '').toLowerCase() || '.png';
+      if (!allowedExt.has(ext)) {
+        skippedInvalid++;
+        continue;
+      }
+      const rawB64 = (f.dataBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
+      if (!rawB64) {
+        skippedInvalid++;
+        continue;
+      }
+      const buf = Buffer.from(rawB64, 'base64');
+      if (buf.length === 0 || buf.length > maxBytes) {
+        skippedInvalid++;
+        continue;
+      }
+      const hash = crypto.createHash('sha256').update(buf).digest('hex');
+      if (existingHashes.has(hash)) {
+        skippedDup++;
+        continue;
+      }
+      existingHashes.add(hash);
+
+      const id = `stk_${crypto.randomBytes(4).toString('hex')}`;
+      const savedPath = path.join(this.stickersDir, `${id}${ext}`);
+      fs.writeFileSync(savedPath, buf);
+
+      const baseName = path.basename(f.filename, ext).trim() || id;
+      const folderTag = f.subfolder?.trim() || '';
+      const emotion = params.defaultEmotion?.trim() || folderTag || '日常';
+      const character = params.defaultCharacter?.trim() || '自定义';
+      this.stickers.push({
+        id,
+        name: baseName,
+        character,
+        emotion,
+        tags: Array.from(new Set([baseName, emotion, folderTag].filter(Boolean))),
+        emojiPreview: '🖼️',
+        filePath: savedPath,
+        createdAt: Date.now(),
+      });
+      added++;
+    }
+
+    if (added > 0) {
+      this.persistState();
+      this.emit('state', this.getSnapshot());
+    }
+    return {
+      ok: true,
+      added,
+      skippedDup,
+      skippedInvalid,
+      detail: `批量导入完成：新增 ${added} 张${skippedDup ? `，自动去重跳过 ${skippedDup} 张` : ''}${skippedInvalid ? `，忽略无效/超限文件 ${skippedInvalid} 个` : ''}`,
+    };
+  }
+
+  /** 扫描本机表情包文件夹批量导入（支持子目录按文件夹名自动打标签，自动按 SHA-256 去重） */
+  importStickersFromFolder(params: {
+    folderPath: string;
+    defaultCharacter?: string;
+    defaultEmotion?: string;
+    recursive?: boolean;
+    saveAsLocalFolder?: boolean;
+  }): { ok: boolean; added: number; skippedDup: number; skippedInvalid: number; detail: string } {
+    const cleanDir = params.folderPath?.trim();
+    if (!cleanDir || !fs.existsSync(cleanDir)) {
+      return { ok: false, added: 0, skippedDup: 0, skippedInvalid: 0, detail: `本机文件夹不存在：${cleanDir || '（空路径）'}` };
+    }
+    const stat = fs.statSync(cleanDir);
+    if (!stat.isDirectory()) {
+      return { ok: false, added: 0, skippedDup: 0, skippedInvalid: 0, detail: `路径不是文件夹：${cleanDir}` };
+    }
+
+    if (params.saveAsLocalFolder) {
+      this.stickerSearchConfig.localFolderPath = cleanDir;
+    }
+
+    const allowedExt = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
+    const maxBytes = 16 * 1024 * 1024;
+    const maxFiles = 200;
+    const collected: Array<{ fullPath: string; subfolder: string }> = [];
+
+    const scan = (dir: string, depth: number, subName: string) => {
+      if (collected.length >= maxFiles) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (collected.length >= maxFiles) break;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (params.recursive !== false && depth < 2) {
+            scan(full, depth + 1, entry.name);
+          }
+        } else if (entry.isFile()) {
+          const ext = path.extname(entry.name).toLowerCase();
+          if (allowedExt.has(ext)) {
+            collected.push({ fullPath: full, subfolder: subName });
+          }
+        }
+      }
+    };
+    scan(cleanDir, 0, '');
+
+    if (collected.length === 0) {
+      return { ok: false, added: 0, skippedDup: 0, skippedInvalid: 0, detail: `文件夹里未找到支持的图片（png/jpg/gif/webp）：${cleanDir}` };
+    }
+
+    fs.mkdirSync(this.stickersDir, { recursive: true });
+    const existingHashes = this.buildExistingStickerHashes();
+    let added = 0;
+    let skippedDup = 0;
+    let skippedInvalid = 0;
+
+    for (const item of collected) {
+      try {
+        const st = fs.statSync(item.fullPath);
+        if (st.size <= 0 || st.size > maxBytes) {
+          skippedInvalid++;
+          continue;
+        }
+        const buf = fs.readFileSync(item.fullPath);
+        const hash = crypto.createHash('sha256').update(buf).digest('hex');
+        if (existingHashes.has(hash)) {
+          skippedDup++;
+          continue;
+        }
+        existingHashes.add(hash);
+
+        const ext = path.extname(item.fullPath).toLowerCase();
+        const id = `stk_${crypto.randomBytes(4).toString('hex')}`;
+        const savedPath = path.join(this.stickersDir, `${id}${ext}`);
+        fs.writeFileSync(savedPath, buf);
+
+        const baseName = path.basename(item.fullPath, ext).trim() || id;
+        const emotion = params.defaultEmotion?.trim() || item.subfolder || '日常';
+        const character = params.defaultCharacter?.trim() || '自定义';
+        this.stickers.push({
+          id,
+          name: baseName,
+          character,
+          emotion,
+          tags: Array.from(new Set([baseName, emotion, item.subfolder].filter(Boolean))),
+          emojiPreview: '🖼️',
+          filePath: savedPath,
+          createdAt: Date.now(),
+        });
+        added++;
+      } catch {
+        skippedInvalid++;
+      }
+    }
+
+    this.persistState();
+    this.emit('state', this.getSnapshot());
+    return {
+      ok: true,
+      added,
+      skippedDup,
+      skippedInvalid,
+      detail: `已扫描「${cleanDir}」：新增 ${added} 张${skippedDup ? `，去重跳过 ${skippedDup} 张` : ''}${skippedInvalid ? `，忽略超限/损坏 ${skippedInvalid} 张` : ''}`,
+    };
+  }
+
   /**
-   * 供 Agent 主动发现新表情包（无需等用户发图）：
-   * - source="qq-favorites"：通过 OneBot fetch_custom_face 拉取机器人 QQ 号里已收藏的表情图片 URL
-   * - source="online"：按中文关键词在线检索表情包（支持自定义搜索接口或内置免费表情包接口），返回可直接传给 qq_collect_sticker 的图片 URL
+   * 供 Agent 主动发现新表情包（100% 本地/原生优先，零第三方小站依赖）：
+   * - source="qq-favorites"：通过 OneBot fetch_custom_face 拉取机器人 QQ 收藏夹里已有的表情
+   * - source="local-folder"：扫描用户配置的本机表情包文件夹，按关键词匹配文件名返回本地路径供 Agent 挑选收藏
+   * - source="custom"：若用户自行配置了自建表情包搜索 JSON 接口，则按关键词检索
    */
   async discoverStickers(params: {
     query?: string;
-    source?: 'online' | 'qq-favorites';
+    source?: 'qq-favorites' | 'local-folder' | 'custom';
     limit?: number;
     accountId?: string;
   }): Promise<{ ok: boolean; source: string; items: Array<{ url: string; title: string }>; detail: string }> {
-    const limit = Math.min(24, Math.max(1, Number(params.limit || 8)));
-    const source = params.source || (params.query?.trim() ? 'online' : 'qq-favorites');
+    const limit = Math.min(24, Math.max(1, Number(params.limit || 12)));
+    const q = (params.query || '').trim().toLowerCase();
+    const source =
+      params.source ||
+      (this.stickerSearchConfig.localFolderPath ? 'local-folder' : this.stickerSearchConfig.customEndpointUrl ? 'custom' : 'qq-favorites');
 
     if (source === 'qq-favorites') {
       const targetAcc = params.accountId
@@ -1192,62 +1382,71 @@ export class DSSQQBridgeEngine {
       };
     }
 
-    const q = (params.query || '').trim();
-    try {
-      let reqUrl = '';
-      if (this.stickerSearchConfig.customEndpointUrl) {
-        const base = this.stickerSearchConfig.customEndpointUrl;
-        reqUrl = base.includes('{query}')
-          ? base.replaceAll('{query}', encodeURIComponent(q))
-          : `${base}${base.includes('?') ? '&' : '?'}keyword=${encodeURIComponent(q)}&limit=${limit}`;
-      } else {
-        const id = this.stickerSearchConfig.apihzId || '88888888';
-        const key = this.credentials.apihzKey || '88888888';
-        reqUrl = q
-          ? `https://cn.apihz.cn/api/img/apihzbqb.php?id=${encodeURIComponent(id)}&key=${encodeURIComponent(key)}&type=2&words=${encodeURIComponent(q)}&page=1`
-          : `https://cn.apihz.cn/api/img/apihzbqb.php?id=${encodeURIComponent(id)}&key=${encodeURIComponent(key)}&type=1`;
+    if (source === 'local-folder') {
+      const dir = this.stickerSearchConfig.localFolderPath;
+      if (!dir || !fs.existsSync(dir)) {
+        return { ok: false, source, items: [], detail: '尚未配置有效的本机表情包文件夹，可在「QQ 工具与表情」页设置并一键导入' };
       }
-
-      const res = await fetch(reqUrl, { signal: AbortSignal.timeout(10_000) });
-      if (!res.ok) {
-        return { ok: false, source, items: [], detail: `在线表情包接口返回 HTTP ${res.status}` };
-      }
-      const raw = (await res.json()) as Record<string, unknown>;
-      const urls: Array<{ url: string; title: string }> = [];
-      const pushUrl = (u: unknown, t?: unknown) => {
-        const s = typeof u === 'string' ? u.trim() : '';
-        if (s && /^https?:\/\//i.test(s) && !urls.some((x) => x.url === s)) {
-          urls.push({ url: s, title: typeof t === 'string' && t.trim() ? t.trim() : q || '表情包' });
+      const allowedExt = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
+      const matched: Array<{ url: string; title: string }> = [];
+      const walk = (cur: string, depth: number) => {
+        if (matched.length >= limit) return;
+        for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
+          if (matched.length >= limit) break;
+          const full = path.join(cur, entry.name);
+          if (entry.isDirectory() && depth < 2) {
+            walk(full, depth + 1);
+          } else if (entry.isFile() && allowedExt.has(path.extname(entry.name).toLowerCase())) {
+            const title = path.basename(entry.name, path.extname(entry.name));
+            if (!q || full.toLowerCase().includes(q)) {
+              matched.push({ url: full, title });
+            }
+          }
         }
       };
-
-      if (Array.isArray(raw.res)) {
-        for (const it of raw.res) pushUrl(it, q);
-      } else if (typeof raw.res === 'string') {
-        pushUrl(raw.res, q);
-      } else if (Array.isArray(raw.items)) {
-        for (const it of raw.items as Array<Record<string, unknown>>) {
-          pushUrl(it?.url ?? it?.image_url ?? it?.pic, it?.title ?? it?.name ?? q);
-        }
-      } else if (Array.isArray((raw.data as Record<string, unknown> | undefined)?.list)) {
-        for (const it of ((raw.data as Record<string, unknown>).list as Array<Record<string, unknown>>)) {
-          pushUrl(it?.image_url ?? it?.url, it?.title ?? q);
-        }
-      }
-
-      const sliced = urls.slice(0, limit);
-      if (!sliced.length) {
-        const msg = typeof raw.msg === 'string' ? raw.msg : '未搜到匹配表情（公共测试 Key 高峰可能限流，可在「QQ 工具与表情」填入免费 APIHZ Key 或自定义检索接口）';
-        return { ok: false, source, items: [], detail: msg };
-      }
+      walk(dir, 0);
       return {
         ok: true,
         source,
-        items: sliced,
-        detail: `已在线搜到 ${sliced.length} 张「${q || '随机'}」表情包，可将喜欢的 url 传给 qq_collect_sticker 收藏并调用 qq_send_sticker 发送`,
+        items: matched,
+        detail: matched.length
+          ? `已从本机表情包目录找到 ${matched.length} 张图片，可将路径传给 qq_collect_sticker 入库或 qq_send_image 发送`
+          : `本机表情包目录中未找到匹配「${params.query || '*'}」的图片`,
+      };
+    }
+
+    // source === 'custom'：用户自建的 JSON 检索接口
+    const base = this.stickerSearchConfig.customEndpointUrl;
+    if (!base) {
+      return { ok: false, source, items: [], detail: '尚未配置自建表情搜索 JSON 接口，可改用 source="qq-favorites" 或 source="local-folder"' };
+    }
+    try {
+      const reqUrl = base.includes('{query}')
+        ? base.replaceAll('{query}', encodeURIComponent(params.query || ''))
+        : `${base}${base.includes('?') ? '&' : '?'}keyword=${encodeURIComponent(params.query || '')}&limit=${limit}`;
+      const res = await fetch(reqUrl, { signal: AbortSignal.timeout(10_000) });
+      if (!res.ok) return { ok: false, source, items: [], detail: `自建表情搜索接口返回 HTTP ${res.status}` };
+      const raw = (await res.json()) as Record<string, unknown>;
+      const items: Array<{ url: string; title: string }> = [];
+      const pushUrl = (u: unknown, t?: unknown) => {
+        const s = typeof u === 'string' ? u.trim() : '';
+        if (s && !items.some((x) => x.url === s)) {
+          items.push({ url: s, title: typeof t === 'string' && t.trim() ? t.trim() : params.query || '表情包' });
+        }
+      };
+      if (Array.isArray(raw.items)) {
+        for (const it of raw.items as Array<Record<string, unknown>>) pushUrl(it?.url ?? it?.image_url ?? it?.pic, it?.title ?? it?.name);
+      } else if (Array.isArray(raw.res)) {
+        for (const it of raw.res) pushUrl(it);
+      }
+      return {
+        ok: items.length > 0,
+        source,
+        items: items.slice(0, limit),
+        detail: items.length ? `已从自建接口找到 ${items.length} 张表情` : '自建接口未返回匹配表情',
       };
     } catch (err) {
-      return { ok: false, source, items: [], detail: `在线表情搜索失败：${err instanceof Error ? err.message : String(err)}` };
+      return { ok: false, source, items: [], detail: `自建表情接口请求失败：${err instanceof Error ? err.message : String(err)}` };
     }
   }
 

@@ -944,32 +944,39 @@
             <div class="card col">
               <div class="card-hd" style="margin-bottom:0;">
                 <div class="card-title">🖼️ 自定义 QQ 表情包库</div>
-                <button class="btn primary sm" onclick="addStickerPrompt()">+ 手动登记</button>
+                <div class="row" style="gap:6px;">
+                  <button class="btn primary sm" onclick="document.getElementById('stk-files-picker').click()">📤 批量选图</button>
+                  <button class="btn sm" onclick="document.getElementById('stk-dir-picker').click()">📂 选文件夹导入</button>
+                </div>
               </div>
-              <div class="muted"><strong>无需每次提醒</strong>：Agent 聊天中看到喜欢的 QQ 表情可自主判断是否调用 <code>qq_collect_sticker</code> 收藏（自动去重），也能自己调用 <code>qq_discover_stickers</code> 在线搜表情或拉取机器人 QQ 收藏夹挑选入库。</div>
+              <input type="file" id="stk-files-picker" accept="image/png,image/jpeg,image/gif,image/webp" multiple style="display:none;" onchange="handleLocalStickerUpload(this.files, false)" />
+              <input type="file" id="stk-dir-picker" accept="image/png,image/jpeg,image/gif,image/webp" webkitdirectory multiple style="display:none;" onchange="handleLocalStickerUpload(this.files, true)" />
+
+              <div class="muted"><strong>完全本地离线、无需第三方网站</strong>：支持直接多选本机图片/动图或选整个文件夹一键批量导入（自动按文件内容去重）；聊天中 Agent 看到喜欢的 QQ 表情也会自主判断收藏。</div>
+              <div id="stk-import-msg" class="muted" style="display:none;"></div>
               <div id="stickers-list" class="sticker-grid"></div>
+
               <details class="fold" style="margin-top:4px;">
-                <summary>🔍 在线表情搜索源设置（可选，突破公共限流）</summary>
+                <summary>📁 按本机目录路径批量导入 & 供 Agent 随时挑图（附教程）</summary>
                 <div class="fold-body col">
                   <div class="subpanel stack-sm" style="gap:6px;font-size:12.5px;">
-                    <strong>📖 新手 1 分钟配置指南（不配也能用，配了不限流）</strong>
-                    <div class="muted">
-                      <strong>什么时候需要配？</strong> 默认已内置公共测试通道，但多人共用高峰会限流。花 1 分钟免费申请个人 Key 即可稳定在线搜图：<br />
-                      <strong>① 打开官网注册：</strong> 访问 <a href="https://www.apihz.cn/" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600;">接口盒子 apihz.cn ↗</a> 免费注册并登录；<br />
-                      <strong>② 复制凭据：</strong> 在控制台首页的「开发者信息」里复制你的 <strong>用户 ID</strong> 和 <strong>通讯秘钥 Key</strong>；<br />
-                      <strong>③ 填入并测试：</strong> 贴到下面两个框，点「保存搜索源」，再点「🧪 搜一张测试」看到绿字即完成。<br />
-                      <span style="opacity:.85;">（如果你自建了表情搜索接口，前两项留空，只在第三栏填 JSON 接口地址，支持返回 <code>{"items":[{"url":"..."}]}</code> 或 <code>{"res":["..."]}</code>。）</span>
+                    <strong>📖 3 种最省心的表情包导入方式</strong>
+                    <div class="muted" style="line-height:1.7;">
+                      <strong>方式 ① 直接点右上角「📤 批量选图」：</strong> 在弹出的文件框里按住 <code>Ctrl</code> / <code>Shift</code> 一次选中多张 PNG/JPG/GIF/WebP 表情图片，自动按文件名入库并去重；<br />
+                      <strong>方式 ② 点右上角「📂 选文件夹导入」：</strong> 直接选中电脑里的表情包文件夹（如果下面按情绪建了子文件夹，例如 <code>开心/</code>、<code>委屈/</code>，会自动把子文件夹名当情绪标签！）；<br />
+                      <strong>方式 ③ 填写下方本机绝对路径并扫描：</strong> 适合超大表情目录或想让 Agent 通过 <code>qq_discover_stickers</code> 随时按文件名去目录里自己挑新图。
                     </div>
                   </div>
                   <div class="row">
-                    <input type="text" id="stk-apihz-id" placeholder="APIHZ 用户 ID（可选）" style="flex:1;" />
-                    <input type="password" id="stk-apihz-key" placeholder="APIHZ 秘钥 Key（留空沿用已保存）" style="flex:1;" />
+                    <input type="text" id="stk-folder-path" class="notranslate" translate="no" placeholder="输入本机表情包文件夹路径（例如 C:\Users\你的用户名\Pictures\表情包）" style="flex:1;" />
                   </div>
-                  <input type="text" id="stk-custom-url" class="notranslate" translate="no" placeholder="或自建表情搜索 JSON 接口 URL（可选，支持 {query} 占位）" />
                   <div class="row">
-                    <button class="btn primary sm" onclick="saveStickerSearchConfig()">保存搜索源</button>
-                    <button class="btn sm" onclick="testStickerDiscovery()">🧪 搜一张测试</button>
-                    <span id="stk-search-msg" class="muted"></span>
+                    <input type="text" id="stk-default-emotion" placeholder="可选：统一情绪标签（留空则自动用子文件夹名）" style="flex:1;" />
+                    <label class="row-nowrap muted" style="cursor:pointer;"><input type="checkbox" id="stk-recursive" checked /> 扫描子文件夹</label>
+                  </div>
+                  <div class="row">
+                    <button class="btn primary sm" onclick="importStickerFolder()">📂 扫描导入并记住目录</button>
+                    <span id="stk-folder-msg" class="muted"></span>
                   </div>
                 </div>
               </details>
@@ -1813,10 +1820,8 @@
         if (aMod && document.activeElement !== aMod) aMod.value = STATE.asrFallbackConfig.model || 'FunAudioLLM/SenseVoiceSmall';
       }
       if (STATE.stickerSearchConfig) {
-        const sId = document.getElementById('stk-apihz-id');
-        const sUrl = document.getElementById('stk-custom-url');
-        if (sId && document.activeElement !== sId) sId.value = STATE.stickerSearchConfig.apihzId || '';
-        if (sUrl && document.activeElement !== sUrl) sUrl.value = STATE.stickerSearchConfig.customEndpointUrl || '';
+        const sDir = document.getElementById('stk-folder-path');
+        if (sDir && document.activeElement !== sDir) sDir.value = STATE.stickerSearchConfig.localFolderPath || '';
       }
 
       document.getElementById('stickers-list').innerHTML = STATE.stickers.length ? STATE.stickers.map(s => `
@@ -2257,8 +2262,8 @@
       { name: 'qq_send_video', desc: '将本机 MP4 视频作品单独发送至指定已开放的 QQ 会话。' },
       { name: 'qq_send_poke', desc: '在指定 QQ 群或私聊里主动戳一戳对方。' },
       { name: 'qq_react_emoji', desc: '给指定 QQ 会话中的某条消息贴 QQ 表情回应（set_msg_emoji_like）。' },
-      { name: 'qq_collect_sticker', desc: '自主收藏喜欢的 QQ 表情包（支持聊天收到的图、搜到的图或自画图，自动按内容去重）。' },
-      { name: 'qq_discover_stickers', desc: '主动在线按关键词搜中文表情包，或拉取机器人 QQ 收藏夹挑选新表情入库。' },
+      { name: 'qq_collect_sticker', desc: '自主收藏喜欢的 QQ 表情包（支持聊天收到的图、本机表情目录或自画图，自动按内容去重）。' },
+      { name: 'qq_discover_stickers', desc: '从机器人 QQ 收藏夹（fetch_custom_face）或本机表情包文件夹主动挑选新表情入库。' },
       { name: 'qq_search_stickers', desc: '按名称、角色或情绪标签检索已收藏的自定义 QQ 表情包。' },
       { name: 'qq_send_sticker', desc: '将已收藏的自定义表情包以 QQ 表情形态发到指定会话。' },
       { name: 'qq_manage_sticker', desc: '纠偏重命名或删除本地表情包库中的自定义表情。' },
@@ -2375,24 +2380,73 @@
       document.getElementById('asr-save-msg').textContent = '✅ 已保存';
       await refreshState();
     }
-    async function saveStickerSearchConfig() {
-      await api('/api/sticker-search/config', {
-        apihzId: document.getElementById('stk-apihz-id').value.trim(),
-        apihzKey: document.getElementById('stk-apihz-key').value.trim() || undefined,
-        customEndpointUrl: document.getElementById('stk-custom-url').value.trim(),
+    function fileToBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(reader.error || new Error('读取文件失败'));
+        reader.readAsDataURL(file);
       });
-      const msg = document.getElementById('stk-search-msg');
-      msg.style.color = 'var(--ok)';
-      msg.textContent = '✅ 已保存搜索源配置';
+    }
+    async function handleLocalStickerUpload(fileList, isDirMode) {
+      const msg = document.getElementById('stk-import-msg');
+      const files = Array.from(fileList || []).filter(f => /\.(png|jpe?g|gif|webp)$/i.test(f.name));
+      if (!files.length) {
+        if (msg) { msg.style.display = 'block'; msg.style.color = 'var(--warn)'; msg.textContent = '⚠ 未选中受支持的图片文件（支持 PNG / JPG / GIF / WebP）'; }
+        return;
+      }
+      if (msg) { msg.style.display = 'block'; msg.style.color = 'var(--muted)'; msg.textContent = `正在导入 0 / ${files.length} 张图片...`; }
+
+      let totalAdded = 0;
+      let totalDup = 0;
+      let totalInvalid = 0;
+      const chunkSize = 8;
+      for (let i = 0; i < files.length; i += chunkSize) {
+        const slice = files.slice(i, i + chunkSize);
+        const payload = [];
+        for (const f of slice) {
+          try {
+            const rel = (f.webkitRelativePath || '').split('/');
+            const subfolder = isDirMode && rel.length >= 3 ? rel[rel.length - 2] : '';
+            const dataBase64 = await fileToBase64(f);
+            payload.push({ filename: f.name, dataBase64, subfolder });
+          } catch {
+            totalInvalid++;
+          }
+        }
+        const res = await api('/api/stickers/import-files', { files: payload });
+        totalAdded += res.added || 0;
+        totalDup += res.skippedDup || 0;
+        totalInvalid += res.skippedInvalid || 0;
+        if (msg) msg.textContent = `正在导入 ${Math.min(i + chunkSize, files.length)} / ${files.length} 张图片...`;
+      }
+      document.getElementById('stk-files-picker').value = '';
+      document.getElementById('stk-dir-picker').value = '';
+      if (msg) {
+        msg.style.color = totalAdded > 0 ? 'var(--ok)' : 'var(--muted)';
+        msg.textContent = `✅ 批量导入完成：新增 ${totalAdded} 张${totalDup ? `，去重跳过 ${totalDup} 张` : ''}${totalInvalid ? `，忽略无效/超限 ${totalInvalid} 个` : ''}`;
+      }
       await refreshState();
     }
-    async function testStickerDiscovery() {
-      const msg = document.getElementById('stk-search-msg');
-      msg.style.color = 'var(--muted)';
-      msg.textContent = '正在测试搜索「开心」...';
-      const res = await api('/api/tools/discover-stickers', { query: '开心', source: 'online', limit: 3 });
-      msg.style.color = res.ok ? 'var(--ok)' : 'var(--warn)';
-      msg.textContent = res.ok ? `✅ 连通成功，搜到 ${res.items?.length || 0} 张表情！` : `⚠ ${res.detail || '测试未返回结果'}`;
+    async function importStickerFolder() {
+      const folderPath = document.getElementById('stk-folder-path').value.trim();
+      const defaultEmotion = document.getElementById('stk-default-emotion').value.trim();
+      const recursive = document.getElementById('stk-recursive').checked;
+      const msg = document.getElementById('stk-folder-msg');
+      if (!folderPath) {
+        msg.style.color = 'var(--warn)'; msg.textContent = '⚠ 请先输入本机文件夹绝对路径，或直接点右上角「📂 选文件夹导入」';
+        return;
+      }
+      msg.style.color = 'var(--muted)'; msg.textContent = '正在扫描导入...';
+      const res = await api('/api/stickers/import-folder', {
+        folderPath,
+        defaultEmotion: defaultEmotion || undefined,
+        recursive,
+        saveAsLocalFolder: true,
+      });
+      msg.style.color = res.ok ? 'var(--ok)' : 'var(--danger)';
+      msg.textContent = `${res.ok ? '✅' : '❌'} ${res.detail}`;
+      await refreshState();
     }
     function applyAsrPreset(kind) {
       const urlEl = document.getElementById('asr-url');

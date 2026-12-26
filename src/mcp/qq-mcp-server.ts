@@ -101,13 +101,13 @@ const TOOLS = [
   },
   {
     name: 'qq_discover_stickers',
-    description: '主动发现/搜索新的 QQ 表情包供你挑选收藏或斗图（像 QQ 面板的「搜索表情」）：source="online" 按中文关键词在线检索表情包 URL；source="qq-favorites" 拉取机器人 QQ 收藏夹里已有的自定义表情。拿到喜欢的 URL 后可直接调 qq_collect_sticker 收藏入库并用 qq_send_sticker 发送。',
+    description: '主动发现/挑选新的 QQ 表情包入库（零第三方小站依赖）：source="qq-favorites" 拉取机器人 QQ 收藏夹里的自定义表情；source="local-folder" 按文件名关键词扫描用户配置的本机表情包目录；source="custom" 检索用户自建的表情包 JSON 接口。拿到喜欢的路径或 URL 后可调 qq_collect_sticker 收藏。',
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: '搜索关键词（如「摆烂」「开心」「委屈猫猫」「在吗」）；source="online" 留空则返回随机表情' },
-        source: { type: 'string', enum: ['online', 'qq-favorites'], description: 'online=在线按关键词搜表情包，qq-favorites=拉取机器人QQ收藏夹里的表情' },
-        limit: { type: 'number', description: '最多返回多少张（默认 8，上限 24）' },
+        query: { type: 'string', description: '可选：按文件名/标签筛选关键词（如「摆烂」「开心」「猫猫」）' },
+        source: { type: 'string', enum: ['qq-favorites', 'local-folder', 'custom'], description: 'qq-favorites=机器人QQ收藏夹，local-folder=本机表情包文件夹，custom=自建JSON接口' },
+        limit: { type: 'number', description: '最多返回多少张（默认 12，上限 24）' },
       },
       additionalProperties: false,
     },

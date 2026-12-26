@@ -250,9 +250,31 @@ export function createBridgeHttpServer(engine: DSSQQBridgeEngine) {
       }
 
       if (method === 'POST' && pathname === '/api/sticker-search/config') {
-        const body = await readJsonBody<{ customEndpointUrl?: string; apihzId?: string; apihzKey?: string }>(req);
+        const body = await readJsonBody<{ localFolderPath?: string; customEndpointUrl?: string }>(req);
         engine.updateStickerSearchConfig(body);
         return sendJson(res, 200, { ok: true, state: engine.getSnapshot() });
+      }
+
+      if (method === 'POST' && pathname === '/api/stickers/import-folder') {
+        const body = await readJsonBody<{
+          folderPath: string;
+          defaultCharacter?: string;
+          defaultEmotion?: string;
+          recursive?: boolean;
+          saveAsLocalFolder?: boolean;
+        }>(req);
+        const resImp = engine.importStickersFromFolder(body);
+        return sendJson(res, resImp.ok ? 200 : 400, { ...resImp, state: engine.getSnapshot() });
+      }
+
+      if (method === 'POST' && pathname === '/api/stickers/import-files') {
+        const body = await readJsonBody<{
+          files: Array<{ filename: string; dataBase64: string; subfolder?: string }>;
+          defaultCharacter?: string;
+          defaultEmotion?: string;
+        }>(req);
+        const resImp = engine.importStickersFromBuffers(body);
+        return sendJson(res, 200, { ...resImp, state: engine.getSnapshot() });
       }
 
       if (method === 'POST' && pathname === '/api/account/disconnect') {
@@ -397,7 +419,7 @@ export function createBridgeHttpServer(engine: DSSQQBridgeEngine) {
       }
 
       if (method === 'POST' && pathname === '/api/tools/discover-stickers') {
-        const body = await readJsonBody<{ query?: string; source?: 'online' | 'qq-favorites'; limit?: number; accountId?: string }>(req);
+        const body = await readJsonBody<{ query?: string; source?: 'qq-favorites' | 'local-folder' | 'custom'; limit?: number; accountId?: string }>(req);
         const resDisc = await engine.discoverStickers(body);
         return sendJson(res, resDisc.ok ? 200 : 400, resDisc);
       }
