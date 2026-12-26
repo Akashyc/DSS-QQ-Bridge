@@ -6,7 +6,7 @@ import type {
   HostTurnResult,
 } from '../types/protocol.js';
 import type { HostDriver, HostRemoteSessionSummary, HostRemoteWorkspaceSummary } from './host-driver.js';
-import { formatEmojiPolicyHint } from '../adapters/qq-faces.js';
+import { formatEmojiPolicyHint, formatNaturalAmbientPrompt } from '../adapters/qq-faces.js';
 
 export interface DshConnectorDriverOptions {
   /** DSH Desktop 内置接入插件地址，默认 http://127.0.0.1:3790（绝不自动连接） */
@@ -250,7 +250,7 @@ export class DshConnectorDriver implements HostDriver {
         lines.push(`${channelTag} ${speakerLabel}：${m.text}`);
       }
       if (input.isNaturalChimeIn) {
-        lines.push('[自然参与机会] 当前没人点名你，以上是群里刚聊到的内容。若你觉得有意思、接得上话，请像群友一样简短自然地搭一句；若觉得没必要打扰，请只回复 [保持安静]。');
+        lines.push(formatNaturalAmbientPrompt(input.naturalMeta, currentSessionId));
       }
 
       const payloadText = lines.join('\n');

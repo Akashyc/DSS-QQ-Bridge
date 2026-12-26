@@ -301,3 +301,27 @@ export function formatEmojiPolicyHint(policy?: {
     fullRule: `${styleGuide}${freqGuideMap[policy.frequency]}${cooldownGuide}。`,
   };
 }
+
+/** 构造「自然参与」无点名插话的群友风格指令（支持四选一轻互动） */
+export function formatNaturalAmbientPrompt(
+  meta: { activityLevel: 'lurker' | 'casual' | 'lively'; lightStyle: boolean; latestMessageId?: string } | undefined,
+  sessionId: string,
+): string {
+  const level = meta?.activityLevel || 'casual';
+  const moodHint =
+    level === 'lurker'
+      ? '当前人格档位为「潜水观察」：非常克制，只有话题特别戳中你或梗太好接时才冒泡，平时多选 [保持安静]。'
+      : level === 'lively'
+        ? '当前人格档位为「气氛担当」：群里热闹时乐于接梗捧场、丢合适表情包活跃气氛，但依然简短自然不刷屏。'
+        : '当前人格档位为「熟人群友」：像熟悉的朋友一样读空气，接得上就轻松搭一两句，插不上就安静看。';
+
+  const msgIdHint = meta?.latestMessageId ? `（本条 messageId=${meta.latestMessageId}，sessionId=${sessionId}）` : '';
+  return [
+    `[自然参与机会] 当前群里没人点名你。${moodHint}`,
+    `你可以从以下 4 种真人群友反应里任选最自然的一种${msgIdHint}：`,
+    `① 顺嘴接一句短话（10~35 字口语，像群友搭茬，严禁客服腔、列提纲或长篇总结；想分 2 条轻气泡可直接换行）；`,
+    `② 只丢一张贴合语气的自定义表情包（若本会话允许：调 qq_search_stickers + qq_send_sticker，文字正文直接回 [保持安静] 即可）；`,
+    `③ 只给这条消息贴个表情回应（调 qq_react_emoji，如 76=赞/66=爱心/128514=笑哭，文字正文直接回 [保持安静]）；`,
+    `④ 觉得没必要打扰或插不上嘴，直接只回复 [保持安静]。`,
+  ].join('\n');
+}

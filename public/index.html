@@ -1734,11 +1734,33 @@
               field: r.multiStepReply,
               controlHtml: selectBool(s.sessionId, 'multiStepReply', r.multiStepReply.effectiveValue),
             })}
+            ${renderSettingRow({
+              title: '自然参与活跃度',
+              desc: '仅在「自然参与」模式下生效：一键控制插话积极度、热聊续聊轮数与冷场自动降温退避节奏。',
+              field: r.naturalActivityLevel,
+              controlHtml: `<select onchange="setOverride('${s.sessionId}','naturalActivityLevel',this.value)">
+                <option value="lurker" ${r.naturalActivityLevel.effectiveValue === 'lurker' ? 'selected' : ''}>🫧 潜水观察（克制，戳中好梗才冒泡）</option>
+                <option value="casual" ${r.naturalActivityLevel.effectiveValue === 'casual' ? 'selected' : ''}>💬 熟人群友（推荐，自然读空气接梗）</option>
+                <option value="lively" ${r.naturalActivityLevel.effectiveValue === 'lively' ? 'selected' : ''}>🔥 气氛担当（活跃，爱接话爱斗图）</option>
+              </select>`,
+            })}
+            ${renderSettingRow({
+              title: '群友互 @ / 一对一回复避让',
+              desc: '「自然参与」读空气开关：群友互相 @ 或一对一回复他人时自动避让不抢话（仅默默收进上下文）。',
+              field: r.naturalAvoidPeerChat,
+              controlHtml: selectBool(s.sessionId, 'naturalAvoidPeerChat', r.naturalAvoidPeerChat.effectiveValue),
+            })}
+            ${renderSettingRow({
+              title: '轻量化自然插话（去客服味）',
+              desc: '自然插话时不贴「收到」表情、不强行引用原消息、不 @ 发言人，允许只发表情包/贴表情，并自动短气泡轻排版。',
+              field: r.naturalLightStyle,
+              controlHtml: selectBool(s.sessionId, 'naturalLightStyle', r.naturalLightStyle.effectiveValue),
+            })}
             ${renderTagSettingRow({
               sessionId: s.sessionId,
               key: 'naturalTopics',
               title: '自然参与关注话题词',
-              desc: '仅在「自然参与」模式下生效：添加关心的话题词后，命中才顺嘴搭话；留空则按疑问/互动语气轻判断。',
+              desc: '仅在「自然参与」模式下生效：添加关心的话题词后，命中才顺嘴搭话；留空则按活跃度档位与互动语气自然判断。',
               field: r.naturalTopics,
               placeholder: '输入话题词后按回车添加（如 画图、星空）...',
             })}
@@ -1777,12 +1799,13 @@
                     <input type="number" min="1" max="10" value="${r.followUpMaxTurns.effectiveValue}" style="width:64px;" onchange="setOverride('${s.sessionId}','followUpMaxTurns',Number(this.value))" /><span class="muted">轮</span>`,
                 })}
                 ${renderSettingRow({
-                  title: '自然参与取材与冷却',
-                  desc: '内存暂存的群消息时间窗、最多条数与两次自然插话的冷却间隔（冷却填 0 表示不限制，默认 1 分钟）。',
+                  title: '自然参与取材、防抖与冷却',
+                  desc: '暂存窗口与条数；防抖停顿（等群友聊完一小波停顿几秒再插话，0=不防抖）；冷却间隔（0=不限，连续冷场会自动指数降温）。',
                   field: r.naturalIntervalMin,
-                  controlHtml: `<input type="number" min="15" max="600" value="${r.naturalWindowSec.effectiveValue}" style="width:66px;" onchange="setOverride('${s.sessionId}','naturalWindowSec',Number(this.value))" /><span class="muted">秒 ·</span>
-                    <input type="number" min="2" max="20" value="${r.naturalMaxMsgs.effectiveValue}" style="width:58px;" onchange="setOverride('${s.sessionId}','naturalMaxMsgs',Number(this.value))" /><span class="muted">条 · 冷却</span>
-                    <input type="number" min="0" max="60" value="${r.naturalIntervalMin.effectiveValue}" style="width:58px;" onchange="setOverride('${s.sessionId}','naturalIntervalMin',Math.max(0, Number(this.value)||0))" /><span class="muted">分</span>`,
+                  controlHtml: `<input type="number" min="15" max="600" value="${r.naturalWindowSec.effectiveValue}" style="width:62px;" onchange="setOverride('${s.sessionId}','naturalWindowSec',Number(this.value))" /><span class="muted">秒 ·</span>
+                    <input type="number" min="2" max="20" value="${r.naturalMaxMsgs.effectiveValue}" style="width:52px;" onchange="setOverride('${s.sessionId}','naturalMaxMsgs',Number(this.value))" /><span class="muted">条 · 防抖</span>
+                    <input type="number" min="0" max="15" value="${r.naturalDebounceSec.effectiveValue}" style="width:52px;" onchange="setOverride('${s.sessionId}','naturalDebounceSec',Math.max(0, Number(this.value)||0))" /><span class="muted">秒 · 冷却</span>
+                    <input type="number" min="0" max="60" value="${r.naturalIntervalMin.effectiveValue}" style="width:52px;" onchange="setOverride('${s.sessionId}','naturalIntervalMin',Math.max(0, Number(this.value)||0))" /><span class="muted">分</span>`,
                 })}
                 ${renderSettingRow({
                   title: '每分钟回复限频（防刷屏）',

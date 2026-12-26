@@ -11,7 +11,7 @@ import type {
   HostTurnResult,
 } from '../types/protocol.js';
 import type { HostDriver, HostRemoteSessionSummary, HostRemoteWorkspaceSummary } from './host-driver.js';
-import { formatEmojiPolicyHint } from '../adapters/qq-faces.js';
+import { formatEmojiPolicyHint, formatNaturalAmbientPrompt } from '../adapters/qq-faces.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -509,7 +509,7 @@ export class CodexAppServerDriver implements HostDriver {
         promptLines.push(`${channelTag} ${speakerLabel}：${m.text}`);
       }
       if (input.isNaturalChimeIn) {
-        promptLines.push('[自然参与机会] 当前没人点名你。若想自然搭腔请简短回一句；若不想打扰请只回复 [保持安静]。');
+        promptLines.push(formatNaturalAmbientPrompt(input.naturalMeta, currentSessionId));
       }
       const userPrompt = promptLines.join('\n');
 

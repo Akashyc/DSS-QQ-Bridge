@@ -89,6 +89,16 @@ export class DSSQQBridgeEngine {
   private readonly emptyAtWindows = new Map<string, number>();
   private readonly naturalBuffers = new Map<string, Array<{ senderName: string; text: string; timestamp: number }>>();
   private readonly naturalLastCheck = new Map<string, number>();
+  /** 自然参与热聊升温 / 冷场降温状态：热聊窗口允许多位群友连续接梗，连续冷场自动指数拉长冷却 */
+  private readonly naturalEngagement = new Map<
+    string,
+    { lastNaturalReplyAt: number; unansweredStreak: number; hotUntil: number; hotRemainingTurns: number }
+  >();
+  /** 自然参与静音防抖波次：等群里把一小波 2~4 句说完停顿后再统一看完整语境插话 */
+  private readonly naturalDebounceWaves = new Map<
+    string,
+    { timer: NodeJS.Timeout; firstAt: number; events: IncomingMessageEvent[]; isOwner: boolean }
+  >();
   /** 同群近期公开上下文缓存（含未点名群友发言与语音转写，严格按群隔离，最多 12 条 / 10 分钟） */
   private readonly recentGroupContext = new Map<
     string,
@@ -526,6 +536,11 @@ export class DSSQQBridgeEngine {
       this.mergeBuffers.clear();
       this.emptyAtWindows.clear();
       this.naturalBuffers.clear();
+      for (const [, wave] of this.naturalDebounceWaves) {
+        clearTimeout(wave.timer);
+      }
+      this.naturalDebounceWaves.clear();
+      this.naturalEngagement.clear();
       this.taskManager.invalidatePending(() => true, '全局总开关已关闭（急停）');
       for (const [sid, binding] of this.hostBindings) {
         const drv = this.drivers.get(binding.driverId);
@@ -2576,7 +2591,19 @@ export class DSSQQBridgeEngine {
 
     const triggerCheck = this.checkTrigger(event, acc, sess, resolved, isOwner);
     let triggeredByNatural = false;
-    if (!triggerCheck.triggered) {
+    let naturalTopicHit = false;
+    let naturalInHotWindow = false;
+    let naturalReason = '';
+    if (triggerCheck.triggered) {
+      // 被明确点名/回复时：重置冷场退避计数，并取消尚未发出的自然插话防抖避免重复
+      const eng = this.naturalEngagement.get(sessionId);
+      if (eng) eng.unansweredStreak = 0;
+      const pendingWave = this.naturalDebounceWaves.get(sessionId);
+      if (pendingWave) {
+        clearTimeout(pendingWave.timer);
+        this.naturalDebounceWaves.delete(sessionId);
+      }
+    } else {
       const hasNaturalContent = Boolean(event.text.trim() || event.mediaDescription?.trim());
       if (
         event.channelType === 'group' &&
@@ -2584,11 +2611,39 @@ export class DSSQQBridgeEngine {
         hasNaturalContent &&
         !isMarkedBot
       ) {
-        const naturalTriggered = this.collectAndMaybeTriggerNatural(sess, resolved, event);
-        if (!naturalTriggered) {
-          return this.skipWithReason(acc, sessionId, event, '未点名跳过', 'NATURAL_BUFFERED', '已收入群聊上下文与自然参与窗口，暂保持安静');
+        // 若当前本群已在自然参与静音防抖中，把新来的一句并入同一波，并顺延防抖等待（上限 15 秒）
+        const activeWave = this.naturalDebounceWaves.get(sessionId);
+        if (activeWave && !(resolved.naturalAvoidPeerChat.effectiveValue && (event.mentionsOtherUser || event.repliesToOtherUser))) {
+          activeWave.events.push(event);
+          activeWave.isOwner = activeWave.isOwner || isOwner;
+          clearTimeout(activeWave.timer);
+          const debounceMs = Math.round(resolved.naturalDebounceSec.effectiveValue * 1000 * this.pacingTimeScale);
+          const maxRemain = Math.max(200, Math.round(15_000 * this.pacingTimeScale) - (Date.now() - activeWave.firstAt));
+          const nextWait = Math.min(debounceMs, maxRemain);
+          activeWave.timer = setTimeout(() => {
+            const ready = this.naturalDebounceWaves.get(sessionId);
+            if (!ready) return;
+            this.naturalDebounceWaves.delete(sessionId);
+            void this.executeTurn(acc, sess, driver, resolved, ready.events, ready.isOwner, true);
+          }, nextWait);
+          return { accepted: true, tag: '等待连发', detail: `自然参与防抖合并中（已收 ${activeWave.events.length} 条，等群聊停顿后再插话）` };
+        }
+
+        const nat = this.collectAndMaybeTriggerNatural(sess, resolved, event);
+        if (!nat.triggered) {
+          return this.skipWithReason(
+            acc,
+            sessionId,
+            event,
+            '未点名跳过',
+            nat.avoidedPeer ? 'NATURAL_AVOID_PEER_CHAT' : 'NATURAL_BUFFERED',
+            nat.reason,
+          );
         }
         triggeredByNatural = true;
+        naturalTopicHit = Boolean(nat.isTopicHit);
+        naturalInHotWindow = Boolean(nat.inHotWindow);
+        naturalReason = nat.reason;
       } else {
         return this.skipWithReason(acc, sessionId, event, '未点名跳过', 'NOT_TRIGGERED', triggerCheck.reason);
       }
@@ -2628,11 +2683,45 @@ export class DSSQQBridgeEngine {
       }
     }
 
-    // 9b. 收到触发消息时立刻贴一个 QQ 表情确认收到（👀 / ✨，不阻塞主流程）
-    if (resolved.reactionOnMention.effectiveValue && !event.isPoke) {
+    // 9b. 收到触发消息时立刻贴一个 QQ 表情确认收到（轻量化自然插话默认不贴「收到」避免客服味；话题词命中与点名照常贴）
+    const suppressReactionForAmbient =
+      triggeredByNatural && resolved.naturalLightStyle.effectiveValue && !naturalTopicHit;
+    if (resolved.reactionOnMention.effectiveValue && !event.isPoke && !suppressReactionForAmbient) {
       const liveAdapter = this.liveAdapters.get(acc.accountId);
       if (liveAdapter?.isConnected() && liveAdapter.reactEmoji) {
         void liveAdapter.reactEmoji(event.eventId, resolved.reactionEmojiId.effectiveValue || '128064');
+      }
+    }
+
+    // 9c. 自然参与静音防抖（等大家聊完一小波停顿 4~6 秒后再统一看完整语境插话）
+    if (triggeredByNatural && !naturalInHotWindow && resolved.naturalDebounceSec.effectiveValue > 0) {
+      const debounceMs = Math.round(resolved.naturalDebounceSec.effectiveValue * 1000 * this.pacingTimeScale);
+      if (debounceMs > 0) {
+        const wave = {
+          firstAt: Date.now(),
+          events: [event],
+          isOwner,
+          timer: setTimeout(() => {
+            const ready = this.naturalDebounceWaves.get(sessionId);
+            if (!ready) return;
+            this.naturalDebounceWaves.delete(sessionId);
+            void this.executeTurn(acc, sess, driver, resolved, ready.events, ready.isOwner, true);
+          }, debounceMs),
+        };
+        this.naturalDebounceWaves.set(sessionId, wave);
+        const mediaBadge = event.mediaType === 'voice' ? '🎤 语音' : event.mediaType === 'image' ? '🖼️ 图片' : undefined;
+        this.pushStream({
+          accountId: acc.accountId,
+          sessionId,
+          direction: 'in',
+          senderId: event.senderId,
+          senderName: event.senderName,
+          text: event.text || event.mediaDescription || '（媒体消息）',
+          tag: '等待连发',
+          detail: `${naturalReason} · 防抖等待 ${resolved.naturalDebounceSec.effectiveValue} 秒看完整小波`,
+          mediaBadge,
+        });
+        return { accepted: true, tag: '等待连发', detail: `自然参与防抖 ${resolved.naturalDebounceSec.effectiveValue} 秒` };
       }
     }
 
@@ -2837,6 +2926,13 @@ export class DSSQQBridgeEngine {
       quotedMessage: quoted,
       recentContext: recentContext && recentContext.length > 0 ? recentContext : undefined,
       isNaturalChimeIn,
+      naturalMeta: isNaturalChimeIn
+        ? {
+            activityLevel: resolved.naturalActivityLevel.effectiveValue,
+            lightStyle: resolved.naturalLightStyle.effectiveValue,
+            latestMessageId: lastEvent.eventId,
+          }
+        : undefined,
       allowedCapabilities: {
         voice: resolved.voiceReply.effectiveValue !== 'off' && canUseFeature(sess.permissions.voice),
         imagePicker: resolved.imageReply.effectiveValue !== 'off' && canUseFeature(sess.permissions.imagePicker),
@@ -2928,19 +3024,33 @@ export class DSSQQBridgeEngine {
       return;
     }
 
+    const useLightAmbientStyle = Boolean(isNaturalChimeIn && resolved.naturalLightStyle.effectiveValue);
+
     if (turnResult.replyText) {
       const parsed = this.extractAndStripLocalMediaLinks(turnResult.replyText);
       for (const item of parsed.extractedMedia) turnExtractedMedia.push(item);
 
       if (parsed.cleanedText) {
-        const segments =
-          resolved.longText.effectiveValue === 'segmented'
-            ? splitTextSemantically(parsed.cleanedText, 220)
-            : [parsed.cleanedText];
+        let segments: string[];
+        if (useLightAmbientStyle && parsed.cleanedText.length <= 160 && !/```|https?:\/\//i.test(parsed.cleanedText)) {
+          // 轻量化自然插话：按换行拆成最多 2 条自然短气泡，并去掉句末生硬的单个句号（保留问号/感叹号/波浪号/省略号）
+          segments = parsed.cleanedText
+            .split(/\r?\n+/)
+            .map((line) => line.trim().replace(/(?<![.。…])。$/, ''))
+            .filter(Boolean)
+            .slice(0, 2);
+          if (segments.length === 0) segments = [parsed.cleanedText];
+        } else {
+          segments =
+            resolved.longText.effectiveValue === 'segmented'
+              ? splitTextSemantically(parsed.cleanedText, 220)
+              : [parsed.cleanedText];
+        }
 
         for (let i = 0; i < segments.length; i++) {
           if (i > 0) {
-            await new Promise((r) => setTimeout(r, Math.round(1500 * this.pacingTimeScale)));
+            const gapMs = useLightAmbientStyle ? 850 : 1500;
+            await new Promise((r) => setTimeout(r, Math.round(gapMs * this.pacingTimeScale)));
           }
           await this.deliverOutbound(
             acc,
@@ -2950,7 +3060,7 @@ export class DSSQQBridgeEngine {
             segments[i],
             '回复已发',
             segments.length > 1 ? `📄 分段 ${i + 1}/${segments.length}` : undefined,
-            !firstQuotedSent && i === 0
+            !firstQuotedSent && i === 0 && !useLightAmbientStyle
               ? {
                   replyToEventId: lastEvent.eventId,
                   quoteMessageId: resolved.quoteOriginal.effectiveValue ? lastEvent.eventId : undefined,
@@ -2961,6 +3071,21 @@ export class DSSQQBridgeEngine {
           firstQuotedSent = true;
         }
       }
+    }
+
+    // 自然参与热聊升温 + 冷场退避登记：实际发了回复后开启短暂多人续聊窗口，同时累加未回应计数（若有人接话或点名会立即清零）
+    if (isNaturalChimeIn && (turnResult.replyText || streamedStepCount > 0)) {
+      const nowEng = Date.now();
+      const actLevel = resolved.naturalActivityLevel.effectiveValue;
+      const hotSec = Math.min(60, Math.max(30, resolved.followUpWindowSec.effectiveValue));
+      const hotTurns = actLevel === 'lively' ? 3 : actLevel === 'lurker' ? 1 : 2;
+      const prev = this.naturalEngagement.get(sess.sessionId);
+      this.naturalEngagement.set(sess.sessionId, {
+        lastNaturalReplyAt: nowEng,
+        unansweredStreak: (prev?.unansweredStreak ?? 0) + 1,
+        hotUntil: nowEng + hotSec * 1000,
+        hotRemainingTurns: hotTurns,
+      });
     }
 
     // 兜底自动投递：合并宿主本轮工具产物（第 1 层）+ 回复文本抽出的本地媒体链接（第 2 层），按路径去重后自动补发真语音条/图片
@@ -3281,48 +3406,107 @@ export class DSSQQBridgeEngine {
     sess: SessionConfig,
     resolved: ResolvedSessionPreferences,
     event: IncomingMessageEvent,
-  ): boolean {
+  ): { triggered: boolean; reason: string; isTopicHit?: boolean; avoidedPeer?: boolean; inHotWindow?: boolean } {
     const now = Date.now();
     const windowMs = Math.max(30, resolved.naturalWindowSec.effectiveValue) * 1000;
     const maxMsgs = Math.max(2, resolved.naturalMaxMsgs.effectiveValue);
-    const intervalMs = Math.max(0, resolved.naturalIntervalMin.effectiveValue) * 60_000;
+    const baseCooldownMs = Math.max(0, resolved.naturalIntervalMin.effectiveValue) * 60_000;
+    const activityLevel = resolved.naturalActivityLevel.effectiveValue;
     const content = [event.text, event.mediaDescription].filter(Boolean).join(' ').trim();
-    if (!content) return false;
+    if (!content) return { triggered: false, reason: '消息无有效文本或媒体描述' };
 
     const list = (this.naturalBuffers.get(sess.sessionId) ?? []).filter((m) => now - m.timestamp <= windowMs);
     list.push({ senderName: event.senderName, text: content, timestamp: now });
     while (list.length > maxMsgs) list.shift();
     this.naturalBuffers.set(sess.sessionId, list);
 
-    const lastCheck = this.naturalLastCheck.get(sess.sessionId) ?? 0;
-    if (intervalMs > 0 && lastCheck > 0 && now - lastCheck < intervalMs) {
-      return false;
-    }
-
     const topics = (resolved.naturalTopics.effectiveValue ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean);
+    const matchedTopic = topics.length > 0 ? topics.find((t) => content.toLowerCase().includes(t)) : undefined;
+
+    // 1. 读空气避让：群友正在互相 @ 或一对一回复别人时，默认不抢话（除非明确命中了关注话题词）
+    if (
+      resolved.naturalAvoidPeerChat.effectiveValue &&
+      (event.mentionsOtherUser || event.repliesToOtherUser) &&
+      !matchedTopic
+    ) {
+      return {
+        triggered: false,
+        avoidedPeer: true,
+        reason: '群友正在互相 @ 或一对一回复，自动避让不抢话（已收进上下文）',
+      };
+    }
+
+    // 2. 热聊升温窗口：机器人刚自然插话后，若群里任意成员在窗口内继续聊，允许自然续聊并清零冷场计数
+    const eng = this.naturalEngagement.get(sess.sessionId);
+    if (eng && eng.hotUntil > now && eng.hotRemainingTurns > 0) {
+      if (!event.mediaType && content.length <= 1) {
+        return { triggered: false, reason: '单字符短噪音，暂不续聊' };
+      }
+      eng.hotRemainingTurns -= 1;
+      eng.unansweredStreak = 0;
+      this.naturalLastCheck.set(sess.sessionId, now);
+      return {
+        triggered: true,
+        inHotWindow: true,
+        reason: `热聊续接窗口命中（剩余 ${eng.hotRemainingTurns} 轮）`,
+      };
+    }
+
+    // 3. 动态冷却（按活跃度人格 + 连续无人接话的指数退避降温）
+    let effectiveCooldownMs = baseCooldownMs;
+    if (baseCooldownMs > 0) {
+      if (activityLevel === 'lurker') effectiveCooldownMs = Math.max(3 * 60_000, baseCooldownMs * 2);
+      else if (activityLevel === 'lively') effectiveCooldownMs = Math.round(baseCooldownMs * 0.5);
+      const streak = eng?.unansweredStreak ?? 0;
+      if (streak >= 2) {
+        effectiveCooldownMs = effectiveCooldownMs * Math.min(8, 2 ** (streak - 1));
+      }
+    }
+
+    const lastCheck = this.naturalLastCheck.get(sess.sessionId) ?? 0;
+    if (effectiveCooldownMs > 0 && lastCheck > 0 && now - lastCheck < effectiveCooldownMs) {
+      const remainSec = Math.ceil((effectiveCooldownMs - (now - lastCheck)) / 1000);
+      return {
+        triggered: false,
+        reason: `自然参与冷却中（还剩 ${remainSec} 秒${(eng?.unansweredStreak ?? 0) >= 2 ? '，因连续冷场已自动降温' : ''}）`,
+      };
+    }
+
+    // 4. 话题词白名单模式
     if (topics.length > 0) {
-      const hit = topics.some((t) => content.toLowerCase().includes(t));
-      if (hit) this.naturalLastCheck.set(sess.sessionId, now);
-      return hit;
+      if (matchedTopic) {
+        this.naturalLastCheck.set(sess.sessionId, now);
+        return { triggered: true, isTopicHit: true, reason: `自然参与命中关注话题词「${matchedTopic}」` };
+      }
+      return { triggered: false, reason: '未命中关注话题词，已收进上下文' };
     }
 
-    // 过滤单字符无意义标点噪音（如 "." / "1"）
+    // 5. 过滤单字符无意义标点噪音（如 "." / "1"）
     if (!event.mediaType && content.length <= 1) {
-      return false;
+      return { triggered: false, reason: '单字符短消息，保持安静' };
     }
 
-    // 未配置话题词时：命中自然互动/疑问/笑声/语音转写，或窗口内已有 2 条以上对话（群里聊起来了）均可自然参与
-    const hasInteractiveCue =
-      /[？?吗呢吧嘛呀啊哈草笑死乐绝了救命呜呜！!~]|hhh|大家|觉得|推荐|怎么|为什么|手滑|真假|有没有|看看|出来|一起|刚才|今天|晚上|语音转写/i.test(
-        content,
-      );
+    // 6. 按活跃度人格判断是否值得自然插话
+    const strongCue = /[？?吗呢吧！!]|大家|觉得|推荐|怎么|为什么|手滑|真假|有没有|笑死|救命|绝了|语音转写/i.test(content);
+    const mildCue = /[嘛呀啊哈草乐呜呜~]|hhh|看看|出来|一起|刚才|今天|晚上|好看|不错|挺好|牛|厉害/i.test(content);
     const recentBotActivity = this.followUps.get(sess.sessionId);
     const groupJustSpokeWithBot = Boolean(recentBotActivity && recentBotActivity.expiresAt > now);
-    const hit = hasInteractiveCue || list.length >= 2 || groupJustSpokeWithBot;
+
+    let hit = false;
+    if (activityLevel === 'lurker') {
+      hit = strongCue || (list.length >= 4 && mildCue);
+    } else if (activityLevel === 'lively') {
+      hit = strongCue || mildCue || list.length >= 2 || content.length >= 4 || Boolean(event.mediaType) || groupJustSpokeWithBot;
+    } else {
+      // casual（熟人群友·推荐）
+      hit = strongCue || mildCue || list.length >= 2 || groupJustSpokeWithBot;
+    }
+
     if (hit) {
       this.naturalLastCheck.set(sess.sessionId, now);
+      return { triggered: true, reason: `自然参与触发（${activityLevel === 'lively' ? '气氛担当' : activityLevel === 'lurker' ? '潜水观察' : '熟人群友'}）` };
     }
-    return hit;
+    return { triggered: false, reason: '已收入群聊上下文与自然参与窗口，暂保持安静' };
   }
 
   async reactEmojiToMessage(

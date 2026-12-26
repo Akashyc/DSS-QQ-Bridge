@@ -2095,3 +2095,194 @@ test('NapCat voice_msg_to_text 语音转写 + 同群近期上下文透传 + 自�
   }
 });
 
+test('自然参与 6 项拟人增强：互@避让、静音防抖合并小波、轻插话去引用去句号、热聊多人续聊与四选一轻互动', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const http = await import('node:http');
+  const { WebSocketServer } = await import('ws');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dss-qq-nat6-'));
+  const sentMsgs: Array<{ segments: Array<{ type: string; data: Record<string, unknown> }> }> = [];
+  const reactions: Array<Record<string, unknown>> = [];
+  const receivedPrompts: string[] = [];
+
+  const obServer = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await new Promise<void>((resolve) => obServer.once('listening', () => resolve()));
+  const obPort = (obServer.address() as { port: number }).port;
+  obServer.on('connection', (ws) => {
+    ws.on('message', (raw) => {
+      const req = JSON.parse(raw.toString()) as {
+        action: string;
+        params?: Record<string, unknown>;
+        echo?: string;
+      };
+      if (req.action === 'get_login_info') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: { user_id: 300000001, nickname: '蒂普茜柯' }, echo: req.echo }));
+      } else if (req.action === 'set_msg_emoji_like') {
+        reactions.push(req.params || {});
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: {}, echo: req.echo }));
+      } else if (req.action === 'send_group_msg') {
+        sentMsgs.push({
+          segments: (req.params?.message || []) as Array<{ type: string; data: Record<string, unknown> }>,
+        });
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 9900 + sentMsgs.length }, echo: req.echo }));
+      } else {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: [], echo: req.echo }));
+      }
+    });
+  });
+
+  let hostCalls = 0;
+  const dshServer = http.createServer(async (req, res) => {
+    const url = req.url || '';
+    if (req.method === 'POST' && url === '/sessions') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, hostSessionId: 'dsh_nat6_sess', title: '拟人自然参与' }));
+      return;
+    }
+    if (req.method === 'POST' && url.includes('/turn-stream')) {
+      hostCalls++;
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { text?: string };
+      receivedPrompts.push(body.text || '');
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      res.write(`data: ${JSON.stringify({ type: 'done', replyText: '哈哈我也觉得挺好玩的。\n晚上一起看看嘛。' })}\n\n`);
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((resolve) => dshServer.listen(0, '127.0.0.1', () => resolve()));
+  const dshPort = (dshServer.address() as { port: number }).port;
+
+  try {
+    const engine = new DSSQQBridgeEngine({ stateFilePath: path.join(tmpDir, 'state.json'), pacingTimeScale: 0.01 });
+    engine.updateRealDriverConfig('dshConnector', { endpointUrl: `http://127.0.0.1:${dshPort}` });
+    const acc = engine.addAccount({
+      remark: '拟人测试号',
+      adapterKind: 'onebot-v11',
+      botSelfId: '300000001',
+      botDisplayName: '蒂普茜柯',
+      driverId: 'dsh-desktop-connector',
+      workspaceDir: tmpDir,
+      agentName: 'Default-Agent',
+      soulId: null,
+    });
+    await engine.connectExternalOneBot({
+      accountId: acc.accountId,
+      wsUrl: `ws://127.0.0.1:${obPort}`,
+      expectedBotId: '300000001',
+      mediaDeliveryMode: 'upload-base64',
+      autoReconnect: false,
+    });
+    const sess = engine.createManualSession({
+      accountId: acc.accountId,
+      channelType: 'group',
+      channelId: '200000011',
+      name: '拟人群',
+    })!;
+    engine.updateSession(sess.sessionId, {
+      open: true,
+      overrides: {
+        participationMode: 'natural',
+        naturalActivityLevel: 'casual',
+        naturalAvoidPeerChat: true,
+        naturalDebounceSec: 5, // 缩放 0.01 -> 50ms 防抖
+        naturalLightStyle: true,
+        naturalIntervalMin: 5,
+        quoteOriginal: true,
+        reactionOnMention: true,
+      },
+    });
+
+    // 1) 群友互相 @ 他人 -> 自动读空气避让，不抢话
+    const peerRes = await engine.ingestMessage({
+      eventId: 'ev_peer_at',
+      accountId: acc.accountId,
+      adapterKind: 'onebot-v11',
+      channelType: 'group',
+      channelId: '200000011',
+      channelName: '拟人群',
+      senderId: '88001',
+      senderName: '果子',
+      text: '你昨晚游戏打赢了吗？',
+      mentionsBot: false,
+      repliesToBot: false,
+      mentionsOtherUser: true,
+      timestamp: Date.now(),
+    });
+    assert.equal(peerRes.accepted, false);
+    assert.equal(hostCalls, 0);
+
+    // 2) 两名群友在防抖窗口内连续发 2 句 -> 合并成 1 小波，等停顿后才统一调用 1 次宿主
+    await engine.ingestMessage({
+      eventId: 'ev_wave_1',
+      accountId: acc.accountId,
+      adapterKind: 'onebot-v11',
+      channelType: 'group',
+      channelId: '200000011',
+      channelName: '拟人群',
+      senderId: '88001',
+      senderName: '果子',
+      text: '今天天气真不错大家打算干嘛呀？',
+      mentionsBot: false,
+      repliesToBot: false,
+      timestamp: Date.now() + 10,
+    });
+    await engine.ingestMessage({
+      eventId: 'ev_wave_2',
+      accountId: acc.accountId,
+      adapterKind: 'onebot-v11',
+      channelType: 'group',
+      channelId: '200000011',
+      channelName: '拟人群',
+      senderId: '88002',
+      senderName: '饼干',
+      text: '我也想出去逛逛 hhh',
+      mentionsBot: false,
+      repliesToBot: false,
+      timestamp: Date.now() + 20,
+    });
+    await new Promise((r) => setTimeout(r, 220));
+    assert.equal(hostCalls, 1);
+    // 轻量化自然插话验证：不贴「收到」表情、不带 reply 引用段、拆成 2 条短气泡且去掉句末生硬句号
+    assert.equal(reactions.length, 0);
+    assert.equal(sentMsgs.length, 2);
+    assert.equal(sentMsgs[0].segments.some((s) => s.type === 'reply'), false);
+    assert.equal(String(sentMsgs[0].segments.find((s) => s.type === 'text')?.data.text), '哈哈我也觉得挺好玩的');
+    assert.equal(String(sentMsgs[1].segments.find((s) => s.type === 'text')?.data.text), '晚上一起看看嘛');
+    // 提示词含四选一轻互动说明与 messageId
+    assert.ok(receivedPrompts[0].includes('qq_react_emoji'));
+    assert.ok(receivedPrompts[0].includes('messageId=ev_wave_2'));
+
+    // 3) 热聊升温窗口：尽管冷却设为 5 分钟，另一位群友立刻接话依然触发续聊
+    await engine.ingestMessage({
+      eventId: 'ev_hot_1',
+      accountId: acc.accountId,
+      adapterKind: 'onebot-v11',
+      channelType: 'group',
+      channelId: '200000011',
+      channelName: '拟人群',
+      senderId: '88003',
+      senderName: '阿茶',
+      text: '算我一个！去哪吃夜宵',
+      mentionsBot: false,
+      repliesToBot: false,
+      timestamp: Date.now() + 300,
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(hostCalls, 2);
+
+    await engine.disconnectAccountAdapter(acc.accountId);
+  } finally {
+    for (const c of obServer.clients) c.terminate();
+    obServer.close();
+    dshServer.closeAllConnections?.();
+    dshServer.close();
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+

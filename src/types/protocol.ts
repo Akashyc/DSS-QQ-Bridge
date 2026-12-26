@@ -7,6 +7,7 @@ export type AdapterKind = 'sandbox' | 'onebot-v11' | 'official-sdk';
 export type MediaDeliveryMode = 'local-path' | 'upload-base64';
 export type ChannelType = 'private' | 'group';
 export type GroupParticipationMode = 'silent' | 'mention' | 'continuous' | 'natural';
+export type NaturalActivityLevel = 'lurker' | 'casual' | 'lively';
 export type WaitMode = 'adaptive' | 'fixed' | 'immediate';
 export type VoiceReplyPolicy = 'off' | 'explicit' | 'short-auto';
 export type ImageReplyPolicy = 'off' | 'explicit' | 'auto';
@@ -88,6 +89,12 @@ export interface HostTurnInput {
   }>;
   /** 是否为「自然参与」无点名插话机会（允许 Agent 自主判断回复 [保持安静]） */
   isNaturalChimeIn?: boolean;
+  /** 自然参与元数据（活跃度档位、轻互动风格与最新消息 ID，供只贴表情/只发表情包使用） */
+  naturalMeta?: {
+    activityLevel: NaturalActivityLevel;
+    lightStyle: boolean;
+    latestMessageId?: string;
+  };
   allowedCapabilities: {
     voice: boolean;
     imagePicker: boolean;
@@ -153,6 +160,14 @@ export interface SessionPreferences {
   naturalIntervalMin: number;
   /** 自然参与关注话题词白名单（非空时命中任一话题词才顺嘴搭话；留空按疑问/互动语气轻判断） */
   naturalTopics: string[];
+  /** 自然参与活跃度人格档位：潜水观察 / 熟人群友 / 气氛担当 */
+  naturalActivityLevel: NaturalActivityLevel;
+  /** 群友互相 @ 或一对一回复他人时自动避让不抢话 */
+  naturalAvoidPeerChat: boolean;
+  /** 自然插话静音防抖秒数（等大家聊完一小波停顿后再看完整上下文插话，0=不防抖） */
+  naturalDebounceSec: number;
+  /** 自然插话轻量化风格（不贴「收到」、不强引用、允许只发表情包/贴表情、短气泡去句末硬句号） */
+  naturalLightStyle: boolean;
   /** 触发接话时立刻给原消息贴一个 QQ 表情确认收到（如 👀 / ✨） */
   reactionOnMention: boolean;
   reactionEmojiId: string;
@@ -353,6 +368,10 @@ export interface IncomingMessageEvent {
   text: string;
   mentionsBot: boolean;
   repliesToBot: boolean;
+  /** 本条消息是否 @ 了群内其他成员（非机器人、非 @全体），用于自然参与避让不抢话 */
+  mentionsOtherUser?: boolean;
+  /** 本条消息是否回复了群内其他成员（非机器人），用于自然参与避让不抢话 */
+  repliesToOtherUser?: boolean;
   isPoke?: boolean;
   mediaType?: 'image' | 'voice';
   mediaSizeBytes?: number;

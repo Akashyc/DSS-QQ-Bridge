@@ -463,6 +463,7 @@ export class OneBotV11Adapter implements QQAdapter {
 
     let text = '';
     let mentionsBot = false;
+    let mentionsOtherUser = false;
     let replyId: string | null = null;
     let mediaType: 'image' | 'voice' | undefined;
     let mediaDescription: string | undefined;
@@ -477,8 +478,11 @@ export class OneBotV11Adapter implements QQAdapter {
       for (const seg of frame.message as Array<{ type?: string; data?: Record<string, unknown> }>) {
         if (seg.type === 'text') text += String(seg.data?.text ?? '');
         else if (seg.type === 'face' && seg.data?.id !== undefined) text += formatIncomingQQFace(String(seg.data.id));
-        else if (seg.type === 'at' && String(seg.data?.qq ?? '') === this.verifiedSelfId) mentionsBot = true;
-        else if (seg.type === 'reply' && seg.data?.id) replyId = String(seg.data.id);
+        else if (seg.type === 'at') {
+          const atTarget = String(seg.data?.qq ?? '');
+          if (atTarget === this.verifiedSelfId) mentionsBot = true;
+          else if (atTarget && atTarget !== 'all') mentionsOtherUser = true;
+        } else if (seg.type === 'reply' && seg.data?.id) replyId = String(seg.data.id);
         else if (seg.type === 'image') {
           mediaType = 'image';
           isStickerHint = String(seg.data?.sub_type ?? '') === '1' || String(seg.data?.summary || '').includes('动画表情');
@@ -539,11 +543,13 @@ export class OneBotV11Adapter implements QQAdapter {
     // 引用消息核验（仅认可本机同群缓存或同群核实过的单条原文与原图）
     let quotedMessage: IncomingMessageEvent['quotedMessage'];
     let repliesToBot = false;
+    let repliesToOtherUser = false;
     if (replyId) {
       const cached = this.recentMessages.get(replyId);
       if (cached && cached.channelId === channelId) {
         quotedMessage = cached;
         if (cached.senderId === this.verifiedSelfId) repliesToBot = true;
+        else if (cached.senderId && cached.senderId !== senderId) repliesToOtherUser = true;
       } else {
         try {
           const msgResp = await this.callAction('get_msg', { message_id: Number(replyId) || replyId });
@@ -552,6 +558,7 @@ export class OneBotV11Adapter implements QQAdapter {
           const qSenderId = String(qSender.user_id ?? d.user_id ?? '');
           const qGroupId = d.group_id !== undefined ? String(d.group_id) : '';
           if (qSenderId === this.verifiedSelfId) repliesToBot = true;
+          else if (qSenderId && qSenderId !== senderId) repliesToOtherUser = true;
           // 架构硬规则：OneBot get_msg 若未返回或无法证实同群，不冒认跨群引用
           if (!isGroup || (qGroupId && qGroupId === channelId)) {
             let qLocalPath: string | undefined;
@@ -604,6 +611,8 @@ export class OneBotV11Adapter implements QQAdapter {
       text: trimmed,
       mentionsBot,
       repliesToBot,
+      mentionsOtherUser,
+      repliesToOtherUser,
       mediaType,
       mediaSizeBytes,
       mediaDescription,

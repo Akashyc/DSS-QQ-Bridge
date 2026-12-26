@@ -8,7 +8,7 @@ import type {
   HostTurnResult,
 } from '../types/protocol.js';
 import type { HostDriver } from './host-driver.js';
-import { formatEmojiPolicyHint } from '../adapters/qq-faces.js';
+import { formatEmojiPolicyHint, formatNaturalAmbientPrompt } from '../adapters/qq-faces.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -299,7 +299,7 @@ export class DshHeadlessDriver implements HostDriver {
       : input.speakerDisplayName;
     parts.push(`${speakerLabel}：${merged}`);
     if (input.isNaturalChimeIn) {
-      parts.push('[自然参与机会] 若想自然搭腔请简短回一句；若不想打扰请只回复 [保持安静]。');
+      parts.push(formatNaturalAmbientPrompt(input.naturalMeta, `${input.channelType}:${input.channelId}`));
     }
     return parts.join('\n');
   }
