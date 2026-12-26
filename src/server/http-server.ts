@@ -249,6 +249,12 @@ export function createBridgeHttpServer(engine: DSSQQBridgeEngine) {
         return sendJson(res, 200, { ok: true, state: engine.getSnapshot() });
       }
 
+      if (method === 'POST' && pathname === '/api/sticker-search/config') {
+        const body = await readJsonBody<{ customEndpointUrl?: string; apihzId?: string; apihzKey?: string }>(req);
+        engine.updateStickerSearchConfig(body);
+        return sendJson(res, 200, { ok: true, state: engine.getSnapshot() });
+      }
+
       if (method === 'POST' && pathname === '/api/account/disconnect') {
         const body = await readJsonBody<{ accountId?: string }>(req);
         if (!body.accountId) return sendJson(res, 400, { ok: false });
@@ -388,6 +394,12 @@ export function createBridgeHttpServer(engine: DSSQQBridgeEngine) {
       if (method === 'POST' && pathname === '/api/tools/search-stickers') {
         const body = await readJsonBody<{ query?: string; emotion?: string }>(req);
         return sendJson(res, 200, { ok: true, stickers: engine.searchStickers(body.query, body.emotion) });
+      }
+
+      if (method === 'POST' && pathname === '/api/tools/discover-stickers') {
+        const body = await readJsonBody<{ query?: string; source?: 'online' | 'qq-favorites'; limit?: number; accountId?: string }>(req);
+        const resDisc = await engine.discoverStickers(body);
+        return sendJson(res, resDisc.ok ? 200 : 400, resDisc);
       }
 
       if (method === 'POST' && pathname === '/api/tools/send-sticker') {

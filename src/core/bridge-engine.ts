@@ -66,6 +66,7 @@ export class DSSQQBridgeEngine {
   private liveStreamEnabled = true;
   private readonly liveStreamMaxItems = 250;
   private asrFallbackConfig = { enabled: false, endpointUrl: '', model: 'FunAudioLLM/SenseVoiceSmall' };
+  private stickerSearchConfig = { customEndpointUrl: '', apihzId: '' };
   private credentials: LocalCredentialsMap = { onebotTokens: {}, officialSecrets: {} };
 
   private readonly dshConnectorDriver = new DshConnectorDriver();
@@ -161,6 +162,9 @@ export class DSSQQBridgeEngine {
     if (saved.asrFallbackConfig) {
       this.asrFallbackConfig = { ...this.asrFallbackConfig, ...saved.asrFallbackConfig };
     }
+    if (saved.stickerSearchConfig) {
+      this.stickerSearchConfig = { ...this.stickerSearchConfig, ...saved.stickerSearchConfig };
+    }
     if (saved.realDriverConfigs?.dshConnector?.endpointUrl) {
       this.dshConnectorDriver.updateConfig({ endpointUrl: saved.realDriverConfigs.dshConnector.endpointUrl });
     }
@@ -207,6 +211,7 @@ export class DSSQQBridgeEngine {
       timezone: this.timezone,
       liveStreamEnabled: this.liveStreamEnabled,
       asrFallbackConfig: this.asrFallbackConfig,
+      stickerSearchConfig: this.stickerSearchConfig,
       realDriverConfigs: {
         dshConnector: this.dshConnectorDriver.getConfig(),
         dsh: this.dshRealDriver.getConfig(),
@@ -432,6 +437,10 @@ export class DSSQQBridgeEngine {
       asrFallbackConfig: {
         ...this.asrFallbackConfig,
         hasApiKey: Boolean(this.credentials.asrApiKey),
+      },
+      stickerSearchConfig: {
+        ...this.stickerSearchConfig,
+        hasApihzKey: Boolean(this.credentials.apihzKey),
       },
       localDshProfiles: scanLocalDshProfiles(),
       drivers,
@@ -1082,25 +1091,43 @@ export class DSSQQBridgeEngine {
     fs.mkdirSync(this.stickersDir, { recursive: true });
 
     let savedPath = '';
+    let contentHash = '';
     try {
+      let buf: Buffer;
+      let ext = '.png';
       if (/^https?:\/\//i.test(source)) {
         const res = await fetch(source, { signal: AbortSignal.timeout(15_000) });
         if (!res.ok) return { ok: false, detail: `下载表情图片失败 (HTTP ${res.status})` };
         const ct = (res.headers.get('content-type') || '').toLowerCase();
-        const ext = ct.includes('gif') ? '.gif' : ct.includes('webp') ? '.webp' : ct.includes('jpeg') || ct.includes('jpg') ? '.jpg' : '.png';
-        savedPath = path.join(this.stickersDir, `${id}${ext}`);
-        const buf = Buffer.from(await res.arrayBuffer());
+        ext = ct.includes('gif') ? '.gif' : ct.includes('webp') ? '.webp' : ct.includes('jpeg') || ct.includes('jpg') ? '.jpg' : '.png';
+        buf = Buffer.from(await res.arrayBuffer());
         if (buf.length === 0) return { ok: false, detail: '下载的表情图片为空' };
-        fs.writeFileSync(savedPath, buf);
       } else {
         const cleanedLocal = source.replace(/^file:\/+/i, '');
         if (!fs.existsSync(cleanedLocal)) {
           return { ok: false, detail: `本机图片文件不存在：${cleanedLocal}` };
         }
-        const ext = path.extname(cleanedLocal).toLowerCase() || '.png';
-        savedPath = path.join(this.stickersDir, `${id}${ext}`);
-        fs.copyFileSync(cleanedLocal, savedPath);
+        ext = path.extname(cleanedLocal).toLowerCase() || '.png';
+        buf = fs.readFileSync(cleanedLocal);
       }
+
+      // 按内容 SHA-256 去重：Agent 自主收藏时遇到同一张图不会重复存多份
+      contentHash = crypto.createHash('sha256').update(buf).digest('hex');
+      const existingDup = this.stickers.find((s) => {
+        if (!s.filePath || !fs.existsSync(s.filePath)) return false;
+        try {
+          const h = crypto.createHash('sha256').update(fs.readFileSync(s.filePath)).digest('hex');
+          return h === contentHash;
+        } catch {
+          return false;
+        }
+      });
+      if (existingDup) {
+        return { ok: true, sticker: existingDup, detail: `该表情已在本地库中（「${existingDup.name}」id=${existingDup.id}），已自动去重` };
+      }
+
+      savedPath = path.join(this.stickersDir, `${id}${ext}`);
+      fs.writeFileSync(savedPath, buf);
     } catch (err) {
       return { ok: false, detail: `保存自定义表情失败：${err instanceof Error ? err.message : String(err)}` };
     }
@@ -1120,6 +1147,108 @@ export class DSSQQBridgeEngine {
     this.persistState();
     this.emit('state', this.getSnapshot());
     return { ok: true, sticker: item, detail: `已收藏自定义表情「${item.name}」(id=${item.id})` };
+  }
+
+  updateStickerSearchConfig(patch: { customEndpointUrl?: string; apihzId?: string; apihzKey?: string }): void {
+    if (patch.customEndpointUrl !== undefined) this.stickerSearchConfig.customEndpointUrl = patch.customEndpointUrl.trim();
+    if (patch.apihzId !== undefined) this.stickerSearchConfig.apihzId = patch.apihzId.trim();
+    if (patch.apihzKey !== undefined) {
+      this.credentials.apihzKey = patch.apihzKey.trim() || undefined;
+      this.stateStore?.saveCredentials(this.credentials);
+    }
+    this.persistState();
+    this.emit('state', this.getSnapshot());
+  }
+
+  /**
+   * 供 Agent 主动发现新表情包（无需等用户发图）：
+   * - source="qq-favorites"：通过 OneBot fetch_custom_face 拉取机器人 QQ 号里已收藏的表情图片 URL
+   * - source="online"：按中文关键词在线检索表情包（支持自定义搜索接口或内置免费表情包接口），返回可直接传给 qq_collect_sticker 的图片 URL
+   */
+  async discoverStickers(params: {
+    query?: string;
+    source?: 'online' | 'qq-favorites';
+    limit?: number;
+    accountId?: string;
+  }): Promise<{ ok: boolean; source: string; items: Array<{ url: string; title: string }>; detail: string }> {
+    const limit = Math.min(24, Math.max(1, Number(params.limit || 8)));
+    const source = params.source || (params.query?.trim() ? 'online' : 'qq-favorites');
+
+    if (source === 'qq-favorites') {
+      const targetAcc = params.accountId
+        ? this.accounts.get(params.accountId)
+        : Array.from(this.accounts.values()).find((a) => this.liveAdapters.get(a.accountId)?.isConnected());
+      const adapter = targetAcc ? this.liveAdapters.get(targetAcc.accountId) : undefined;
+      if (!adapter || !adapter.isConnected() || !adapter.fetchCustomFaces) {
+        return { ok: false, source, items: [], detail: '当前没有支持 fetch_custom_face 的已连接 OneBot 账号' };
+      }
+      const urls = await adapter.fetchCustomFaces(limit);
+      const items = urls.slice(0, limit).map((url, idx) => ({ url, title: `QQ收藏表情 #${idx + 1}` }));
+      return {
+        ok: true,
+        source,
+        items,
+        detail: items.length ? `已从机器人 QQ 收藏夹拉取 ${items.length} 张自定义表情，可挑选喜欢的调用 qq_collect_sticker 入库` : '机器人 QQ 收藏夹里暂无自定义表情',
+      };
+    }
+
+    const q = (params.query || '').trim();
+    try {
+      let reqUrl = '';
+      if (this.stickerSearchConfig.customEndpointUrl) {
+        const base = this.stickerSearchConfig.customEndpointUrl;
+        reqUrl = base.includes('{query}')
+          ? base.replaceAll('{query}', encodeURIComponent(q))
+          : `${base}${base.includes('?') ? '&' : '?'}keyword=${encodeURIComponent(q)}&limit=${limit}`;
+      } else {
+        const id = this.stickerSearchConfig.apihzId || '88888888';
+        const key = this.credentials.apihzKey || '88888888';
+        reqUrl = q
+          ? `https://cn.apihz.cn/api/img/apihzbqb.php?id=${encodeURIComponent(id)}&key=${encodeURIComponent(key)}&type=2&words=${encodeURIComponent(q)}&page=1`
+          : `https://cn.apihz.cn/api/img/apihzbqb.php?id=${encodeURIComponent(id)}&key=${encodeURIComponent(key)}&type=1`;
+      }
+
+      const res = await fetch(reqUrl, { signal: AbortSignal.timeout(10_000) });
+      if (!res.ok) {
+        return { ok: false, source, items: [], detail: `在线表情包接口返回 HTTP ${res.status}` };
+      }
+      const raw = (await res.json()) as Record<string, unknown>;
+      const urls: Array<{ url: string; title: string }> = [];
+      const pushUrl = (u: unknown, t?: unknown) => {
+        const s = typeof u === 'string' ? u.trim() : '';
+        if (s && /^https?:\/\//i.test(s) && !urls.some((x) => x.url === s)) {
+          urls.push({ url: s, title: typeof t === 'string' && t.trim() ? t.trim() : q || '表情包' });
+        }
+      };
+
+      if (Array.isArray(raw.res)) {
+        for (const it of raw.res) pushUrl(it, q);
+      } else if (typeof raw.res === 'string') {
+        pushUrl(raw.res, q);
+      } else if (Array.isArray(raw.items)) {
+        for (const it of raw.items as Array<Record<string, unknown>>) {
+          pushUrl(it?.url ?? it?.image_url ?? it?.pic, it?.title ?? it?.name ?? q);
+        }
+      } else if (Array.isArray((raw.data as Record<string, unknown> | undefined)?.list)) {
+        for (const it of ((raw.data as Record<string, unknown>).list as Array<Record<string, unknown>>)) {
+          pushUrl(it?.image_url ?? it?.url, it?.title ?? q);
+        }
+      }
+
+      const sliced = urls.slice(0, limit);
+      if (!sliced.length) {
+        const msg = typeof raw.msg === 'string' ? raw.msg : '未搜到匹配表情（公共测试 Key 高峰可能限流，可在「QQ 工具与表情」填入免费 APIHZ Key 或自定义检索接口）';
+        return { ok: false, source, items: [], detail: msg };
+      }
+      return {
+        ok: true,
+        source,
+        items: sliced,
+        detail: `已在线搜到 ${sliced.length} 张「${q || '随机'}」表情包，可将喜欢的 url 传给 qq_collect_sticker 收藏并调用 qq_send_sticker 发送`,
+      };
+    } catch (err) {
+      return { ok: false, source, items: [], detail: `在线表情搜索失败：${err instanceof Error ? err.message : String(err)}` };
+    }
   }
 
   /** 按关键词或情绪检索已收藏的自定义 QQ 表情包 */

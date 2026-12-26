@@ -934,7 +934,7 @@
           <!-- 已开放给 Agent 的 MCP 工具清单 -->
           <div class="card col">
             <div>
-              <div class="card-title">已开放给 Agent 的 MCP 工具清单（10 个工具）</div>
+              <div class="card-title">已开放给 Agent 的 MCP 工具清单（11 个工具）</div>
               <div class="muted" style="margin-top:3px;">全部工具均受全局急停与会话开放边界保护，未开放的群无法通过工具外发。</div>
             </div>
             <div class="mcp-tool-grid" id="mcp-tool-grid"></div>
@@ -946,8 +946,23 @@
                 <div class="card-title">🖼️ 自定义 QQ 表情包库</div>
                 <button class="btn primary sm" onclick="addStickerPrompt()">+ 手动登记</button>
               </div>
-              <div class="muted">在 QQ 发一张表情包并让 Agent「收藏这个表情」，它会调用 <code>qq_collect_sticker</code> 保存实图到 <code>data/stickers/</code> 并显示缩略图。</div>
+              <div class="muted"><strong>无需每次提醒</strong>：Agent 聊天中看到喜欢的 QQ 表情可自主判断是否调用 <code>qq_collect_sticker</code> 收藏（自动去重），也能自己调用 <code>qq_discover_stickers</code> 在线搜表情或拉取机器人 QQ 收藏夹挑选入库。</div>
               <div id="stickers-list" class="sticker-grid"></div>
+              <details class="fold" style="margin-top:4px;">
+                <summary>🔍 在线表情搜索源设置（可选，突破公共限流）</summary>
+                <div class="fold-body col">
+                  <div class="muted">默认使用免费公共中文表情包接口（高峰可能限流）。可免费注册 APIHZ 填入个人 ID/Key，或填你自己的检索接口 URL（支持 <code>{query}</code> 占位）。</div>
+                  <div class="row">
+                    <input type="text" id="stk-apihz-id" placeholder="APIHZ ID（可选）" style="flex:1;" />
+                    <input type="password" id="stk-apihz-key" placeholder="APIHZ Key（留空沿用已保存）" style="flex:1;" />
+                  </div>
+                  <input type="text" id="stk-custom-url" placeholder="或自定义表情搜索 JSON 接口 URL（可选，如 http://127.0.0.1:9000/search?q={query}）" />
+                  <div class="row">
+                    <button class="btn primary sm" onclick="saveStickerSearchConfig()">保存搜索源</button>
+                    <span id="stk-search-msg" class="muted"></span>
+                  </div>
+                </div>
+              </details>
             </div>
 
             <div class="card col">
@@ -1770,6 +1785,12 @@
         if (aUrl && document.activeElement !== aUrl) aUrl.value = STATE.asrFallbackConfig.endpointUrl || '';
         if (aMod && document.activeElement !== aMod) aMod.value = STATE.asrFallbackConfig.model || 'FunAudioLLM/SenseVoiceSmall';
       }
+      if (STATE.stickerSearchConfig) {
+        const sId = document.getElementById('stk-apihz-id');
+        const sUrl = document.getElementById('stk-custom-url');
+        if (sId && document.activeElement !== sId) sId.value = STATE.stickerSearchConfig.apihzId || '';
+        if (sUrl && document.activeElement !== sUrl) sUrl.value = STATE.stickerSearchConfig.customEndpointUrl || '';
+      }
 
       document.getElementById('stickers-list').innerHTML = STATE.stickers.length ? STATE.stickers.map(s => `
         <div class="sticker-card">
@@ -1785,7 +1806,7 @@
             <button class="btn xs danger" onclick="deleteSticker('${s.id}')">删除</button>
           </div>
         </div>
-      `).join('') : '<div class="muted">暂无自定义表情包。在 QQ 发一张表情给机器人并说「收藏这个表情」即可自动入库。</div>';
+      `).join('') : '<div class="muted">暂无自定义表情包。Agent 在聊天中看到喜欢的表情会自主收藏，也可自己在线搜表情入库。</div>';
     }
 
     // ==================== 5. 实时流与日志 ====================
@@ -2209,7 +2230,8 @@
       { name: 'qq_send_video', desc: '将本机 MP4 视频作品单独发送至指定已开放的 QQ 会话。' },
       { name: 'qq_send_poke', desc: '在指定 QQ 群或私聊里主动戳一戳对方。' },
       { name: 'qq_react_emoji', desc: '给指定 QQ 会话中的某条消息贴 QQ 表情回应（set_msg_emoji_like）。' },
-      { name: 'qq_collect_sticker', desc: '下载并收藏对方发来的自定义 QQ 表情包到本地 data/stickers/ 图库。' },
+      { name: 'qq_collect_sticker', desc: '自主收藏喜欢的 QQ 表情包（支持聊天收到的图、搜到的图或自画图，自动按内容去重）。' },
+      { name: 'qq_discover_stickers', desc: '主动在线按关键词搜中文表情包，或拉取机器人 QQ 收藏夹挑选新表情入库。' },
       { name: 'qq_search_stickers', desc: '按名称、角色或情绪标签检索已收藏的自定义 QQ 表情包。' },
       { name: 'qq_send_sticker', desc: '将已收藏的自定义表情包以 QQ 表情形态发到指定会话。' },
       { name: 'qq_manage_sticker', desc: '纠偏重命名或删除本地表情包库中的自定义表情。' },
@@ -2324,6 +2346,15 @@
         apiKey: document.getElementById('asr-key').value.trim() || undefined,
       });
       document.getElementById('asr-save-msg').textContent = '✅ 已保存';
+      await refreshState();
+    }
+    async function saveStickerSearchConfig() {
+      await api('/api/sticker-search/config', {
+        apihzId: document.getElementById('stk-apihz-id').value.trim(),
+        apihzKey: document.getElementById('stk-apihz-key').value.trim() || undefined,
+        customEndpointUrl: document.getElementById('stk-custom-url').value.trim(),
+      });
+      document.getElementById('stk-search-msg').textContent = '✅ 已保存搜索源配置';
       await refreshState();
     }
     async function addStickerPrompt() {

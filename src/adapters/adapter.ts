@@ -40,6 +40,8 @@ export interface QQAdapter {
   disconnect(): Promise<void>;
   isConnected(): boolean;
   fetchRoster?(): Promise<{ ok: boolean; friends: RosterEntry[]; groups: RosterEntry[]; detail?: string }>;
+  /** 拉取机器人 QQ 号已收藏的自定义表情列表（OneBot 扩展 fetch_custom_face） */
+  fetchCustomFaces?(count?: number): Promise<string[]>;
   sendMessage(payload: OutboundMessagePayload): Promise<SendReceipt>;
   reactEmoji?(messageId: string, emojiId: string): Promise<SendReceipt>;
   onIncoming(handler: (event: IncomingMessageEvent) => void): void;

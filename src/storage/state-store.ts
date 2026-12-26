@@ -19,6 +19,10 @@ export interface PersistedBridgeState {
     endpointUrl: string;
     model: string;
   };
+  stickerSearchConfig?: {
+    customEndpointUrl: string;
+    apihzId: string;
+  };
   realDriverConfigs: {
     dshConnector?: { endpointUrl: string; hasToken: boolean };
     dsh: { command: string; profile: string; cwd: string };
@@ -35,6 +39,7 @@ export interface LocalCredentialsMap {
   officialSecrets: Record<string, string>; // accountId -> appSecret
   dshConnectorToken?: string;
   asrApiKey?: string;
+  apihzKey?: string;
 }
 
 export interface PersistedDedupeReceipts {
@@ -114,6 +119,7 @@ export class LocalStateStore {
         officialSecrets: parsed.officialSecrets ?? {},
         dshConnectorToken: parsed.dshConnectorToken,
         asrApiKey: parsed.asrApiKey,
+        apihzKey: parsed.apihzKey,
       };
     } catch {
       return empty;

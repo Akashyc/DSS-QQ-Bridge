@@ -216,7 +216,7 @@ export class DshConnectorDriver implements HostDriver {
       const currentSessionId = `${input.channelType}:${input.channelId}`;
       if (!this.faceHintSent.has(hostSessionId)) {
         this.faceHintSent.add(hostSessionId);
-        lines.push('[QQ桥提示] ① 回复中可直接写 [表情:狗头]/[表情:微笑]/[表情:捂脸]/[face:ID] 发送 QQ 系统小黄脸；② 可调用 QQ 桥接 MCP 工具：qq_collect_sticker / qq_search_stickers / qq_send_sticker（收藏、搜索并发送自定义 QQ 表情包），以及 qq_send_voice / qq_send_image / qq_send_video（传入下面消息里的 sessionId）。');
+        lines.push('[QQ桥提示] ① 回复中可直接写 [表情:狗头]/[表情:微笑]/[表情:捂脸]/[face:ID] 发送 QQ 系统小黄脸；② 自定义表情包完全由你自主经营，无需等用户提醒：看到对方发来有趣/贴合你人设的表情图片可直接调 qq_collect_sticker 收藏（自动去重），也可主动调 qq_discover_stickers 在线按词搜表情或拉取 QQ 收藏夹挑选入库，聊天合适时随时用 qq_search_stickers + qq_send_sticker 斗图；③ 发语音/图/视频/戳一戳/贴表情请调用对应 QQ MCP 工具并传入下方 sessionId。');
       }
       const channelTag =
         input.channelType === 'group'

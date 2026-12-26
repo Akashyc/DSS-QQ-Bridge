@@ -1432,3 +1432,107 @@ rl.on('line', (line) => {
   }
 });
 
+test('Agent 主动搜表情（在线检索 + QQ收藏夹同步）与内容 SHA-256 自主收藏去重', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const http = await import('node:http');
+  const { WebSocketServer } = await import('ws');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dss-qq-stk-'));
+  const imgBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02]);
+
+  const mockSearchServer = http.createServer((req, res) => {
+    const url = req.url || '/';
+    if (url.startsWith('/search')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          items: [
+            { url: `http://127.0.0.1:${searchPort}/img/bailan.png`, title: '摆烂小狗' },
+            { url: `http://127.0.0.1:${searchPort}/img/happy.png`, title: '开心鸭鸭' },
+          ],
+        }),
+      );
+      return;
+    }
+    if (url.startsWith('/img/')) {
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      res.end(imgBytes);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((resolve) => mockSearchServer.listen(0, '127.0.0.1', () => resolve()));
+  const searchPort = (mockSearchServer.address() as { port: number }).port;
+
+  const obServer = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await new Promise<void>((resolve) => obServer.once('listening', () => resolve()));
+  const obPort = (obServer.address() as { port: number }).port;
+  obServer.on('connection', (ws) => {
+    ws.on('message', (raw) => {
+      const req = JSON.parse(raw.toString()) as { action: string; echo?: string };
+      if (req.action === 'get_login_info') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: { user_id: 300000001, nickname: '星见' }, echo: req.echo }));
+      } else if (req.action === 'fetch_custom_face') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: [`http://127.0.0.1:${searchPort}/img/fav1.png`], echo: req.echo }));
+      } else {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: [], echo: req.echo }));
+      }
+    });
+  });
+
+  try {
+    const engine = new DSSQQBridgeEngine({
+      stateFilePath: path.join(tmpDir, 'state.json'),
+      enableTestFixtures: true,
+      pacingTimeScale: 0,
+    });
+    engine.updateStickerSearchConfig({ customEndpointUrl: `http://127.0.0.1:${searchPort}/search?q={query}` });
+    await engine.connectExternalOneBot({
+      accountId: 'bot_estrella_main',
+      wsUrl: `ws://127.0.0.1:${obPort}`,
+      expectedBotId: '300000001',
+      mediaDeliveryMode: 'upload-base64',
+      autoReconnect: false,
+    });
+
+    // 1) 在线搜索表情包
+    const online = await engine.discoverStickers({ query: '摆烂', source: 'online', limit: 5 });
+    assert.equal(online.ok, true);
+    assert.equal(online.items.length, 2);
+
+    // 2) 从机器人 QQ 收藏夹拉取已有表情
+    const favs = await engine.discoverStickers({ source: 'qq-favorites', limit: 5 });
+    assert.equal(favs.ok, true);
+    assert.equal(favs.items.length, 1);
+
+    // 3) Agent 自主收藏 + 内容哈希自动去重
+    const beforeCount = engine.getSnapshot().stickers.length;
+    const c1 = await engine.collectSticker({
+      name: '摆烂小狗',
+      emotion: '摆烂',
+      imageUrlOrPath: online.items[0].url,
+    });
+    assert.equal(c1.ok, true);
+    const c2 = await engine.collectSticker({
+      name: '摆烂小狗重复图',
+      emotion: '摆烂',
+      imageUrlOrPath: favs.items[0].url, // 内容字节相同
+    });
+    assert.equal(c2.ok, true);
+    assert.equal(c2.sticker?.id, c1.sticker?.id);
+    assert.ok(c2.detail.includes('去重'));
+    assert.equal(engine.getSnapshot().stickers.length, beforeCount + 1);
+
+    await engine.disconnectAccountAdapter('bot_estrella_main');
+  } finally {
+    for (const c of obServer.clients) c.terminate();
+    obServer.close();
+    mockSearchServer.closeAllConnections?.();
+    mockSearchServer.close();
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+

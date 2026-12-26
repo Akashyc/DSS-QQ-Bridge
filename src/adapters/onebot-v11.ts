@@ -216,6 +216,27 @@ export class OneBotV11Adapter implements QQAdapter {
     }
   }
 
+  /** 拉取机器人 QQ 收藏夹里已有的自定义表情图片 URL（NapCat / LLOneBot 扩展 API fetch_custom_face） */
+  async fetchCustomFaces(count = 48): Promise<string[]> {
+    if (!this.isConnected()) return [];
+    try {
+      const resp = await this.callAction('fetch_custom_face', { count });
+      const raw = resp.data;
+      if (!Array.isArray(raw)) return [];
+      const urls: string[] = [];
+      for (const item of raw) {
+        if (typeof item === 'string' && item.trim()) urls.push(item.trim());
+        else if (item && typeof item === 'object') {
+          const u = String((item as Record<string, unknown>).url ?? (item as Record<string, unknown>).file ?? '').trim();
+          if (u) urls.push(u);
+        }
+      }
+      return Array.from(new Set(urls));
+    } catch {
+      return [];
+    }
+  }
+
   /** 拉取真实 QQ 好友列表与群列表（不会自动开放任何会话） */
   async fetchRoster(): Promise<{ ok: boolean; friends: RosterEntry[]; groups: RosterEntry[]; detail?: string }> {
     if (!this.isConnected()) {

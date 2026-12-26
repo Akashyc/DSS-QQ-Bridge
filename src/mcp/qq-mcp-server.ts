@@ -84,18 +84,31 @@ const TOOLS = [
   },
   {
     name: 'qq_collect_sticker',
-    description: '收藏自定义 QQ 表情包到本地表情库（自动保存真实图片/动图文件）。如果不传 imageUrlOrPath，则自动收藏当前 sessionId 最近刚收到的一张自定义表情图片。',
+    description: '自主收藏自定义 QQ 表情包到本地个人表情库（自动按内容去重并保存真实图片/动图）。不需要等用户提醒：聊天中看到有趣、可爱或贴合自己性格的表情包、搜到的新表情、或自己用艺术工坊画的专属表情，均可主动调用收藏。不传 imageUrlOrPath 时自动收藏当前 sessionId 刚收到的自定义表情。',
     inputSchema: {
       type: 'object',
       properties: {
         sessionId: { type: 'string', description: '来源 QQ 会话 ID（留空时需提供 imageUrlOrPath）' },
         name: { type: 'string', description: '给这个自定义表情起的名字，例如「抱礼盒跑路」「委屈猫猫」' },
-        emotion: { type: 'string', description: '情绪标签，例如 开心 / 委屈 / 搞怪 / 安慰' },
+        emotion: { type: 'string', description: '情绪标签，例如 开心 / 委屈 / 搞怪 / 安慰 / 摆烂' },
         character: { type: 'string', description: '可选：画面中的角色名' },
         tags: { type: 'array', items: { type: 'string' }, description: '可选：补充检索标签列表' },
-        imageUrlOrPath: { type: 'string', description: '可选：明确的图片 URL 或本机图片绝对路径；省略则自动取本会话刚收到的图' },
+        imageUrlOrPath: { type: 'string', description: '可选：图片 URL（如 qq_discover_stickers 返回）或本机图片绝对路径；省略则自动取本会话刚收到的图' },
       },
       required: ['name'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'qq_discover_stickers',
+    description: '主动发现/搜索新的 QQ 表情包供你挑选收藏或斗图（像 QQ 面板的「搜索表情」）：source="online" 按中文关键词在线检索表情包 URL；source="qq-favorites" 拉取机器人 QQ 收藏夹里已有的自定义表情。拿到喜欢的 URL 后可直接调 qq_collect_sticker 收藏入库并用 qq_send_sticker 发送。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '搜索关键词（如「摆烂」「开心」「委屈猫猫」「在吗」）；source="online" 留空则返回随机表情' },
+        source: { type: 'string', enum: ['online', 'qq-favorites'], description: 'online=在线按关键词搜表情包，qq-favorites=拉取机器人QQ收藏夹里的表情' },
+        limit: { type: 'number', description: '最多返回多少张（默认 8，上限 24）' },
+      },
       additionalProperties: false,
     },
   },
@@ -191,6 +204,20 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
       });
       const data = (await res.json()) as { ok?: boolean; stickers?: unknown[] };
       return { text: JSON.stringify(data.stickers ?? [], null, 2) };
+    }
+
+    if (name === 'qq_discover_stickers') {
+      const res = await fetch(`${BRIDGE_BASE}/api/tools/discover-stickers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(args),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const data = (await res.json()) as { ok?: boolean; items?: unknown[]; detail?: string };
+      return {
+        text: data.ok ? `${data.detail}\n${JSON.stringify(data.items ?? [], null, 2)}` : data.detail || '搜索表情包失败',
+        isError: !data.ok,
+      };
     }
 
     if (name === 'qq_send_sticker') {
