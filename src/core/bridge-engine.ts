@@ -405,11 +405,12 @@ export class DSSQQBridgeEngine {
       .filter((s) => this.accounts.has(s.accountId))
       .map((s) => {
         const acc = this.accounts.get(s.accountId)!;
-        const drv = this.drivers.get(acc.driverId) ?? this.dshConnectorDriver;
+        const effectiveDriverId = s.driverId || acc.driverId;
+        const drv = this.drivers.get(effectiveDriverId) ?? this.drivers.get(acc.driverId) ?? this.dshConnectorDriver;
         const binding = this.hostBindings.get(s.sessionId) ?? {
           sessionId: s.sessionId,
           accountId: s.accountId,
-          driverId: acc.driverId,
+          driverId: drv.id,
           hostSessionId: null,
           isolated: true,
           boundAt: null,
@@ -737,7 +738,8 @@ export class DSSQQBridgeEngine {
     if (!sess) return { ok: false, error: '目标 QQ 会话不存在' };
     const acc = this.accounts.get(sess.accountId);
     if (!acc) return { ok: false, error: '所属账号不存在' };
-    const drv = this.drivers.get(acc.driverId);
+    const effectiveDriverId = sess.driverId || acc.driverId;
+    const drv = this.drivers.get(effectiveDriverId) ?? this.drivers.get(acc.driverId);
     if (!drv) return { ok: false, error: '当前宿主驱动不存在' };
 
     let finalId = hostSessionId?.trim() || '';
@@ -774,7 +776,7 @@ export class DSSQQBridgeEngine {
     const binding: HostSessionBinding = {
       sessionId,
       accountId: acc.accountId,
-      driverId: acc.driverId,
+      driverId: drv.id,
       hostSessionId: finalId,
       hostSessionTitle: finalTitle || finalId,
       isolated: true,
@@ -1596,6 +1598,7 @@ export class DSSQQBridgeEngine {
       remark?: string;
       groupTag?: string;
       favorite?: boolean;
+      driverId?: string | null;
       open?: boolean;
       paused?: boolean;
       templateId?: TemplateId | null;
@@ -1614,6 +1617,17 @@ export class DSSQQBridgeEngine {
     if (patch.remark !== undefined) sess.remark = patch.remark.trim() || undefined;
     if (patch.groupTag !== undefined) sess.groupTag = patch.groupTag.trim() || undefined;
     if (typeof patch.favorite === 'boolean') sess.favorite = patch.favorite;
+    if (patch.driverId !== undefined) {
+      const nextDriverId = patch.driverId ? patch.driverId.trim() : undefined;
+      if (nextDriverId !== sess.driverId) {
+        sess.driverId = nextDriverId && this.drivers.has(nextDriverId) ? nextDriverId : undefined;
+        // 切换单会话宿主时清理旧绑定，避免把旧宿主 sessionId 错送给新宿主
+        this.hostBindings.delete(sessionId);
+        for (const drv of this.drivers.values()) {
+          drv.setBoundSessionId?.(`${sess.accountId}:${sessionId}`, null);
+        }
+      }
+    }
     if (typeof patch.open === 'boolean') {
       sess.open = patch.open;
       if (!patch.open) {
@@ -1957,7 +1971,8 @@ export class DSSQQBridgeEngine {
       return { accepted: false, tag: '未开放跳过', detail };
     }
 
-    const driver = this.drivers.get(acc.driverId)!;
+    const effectiveDriverId = sess.driverId || acc.driverId;
+    const driver = this.drivers.get(effectiveDriverId) ?? this.drivers.get(acc.driverId)!;
     const resolved = resolveSessionPreferences(acc, sess, driver.capabilities);
 
     // 6. 静默模式与免打扰检查

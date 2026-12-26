@@ -212,21 +212,94 @@
     .btn.sm { padding: 5px 10px; font-size: 12px; border-radius: 7px; }
     .btn.xs { padding: 3px 8px; font-size: 11.5px; border-radius: 6px; }
 
-    /* 输入框与下拉 */
+    /* 输入框与下拉：舒展耐看、聚焦清晰 */
     input[type="text"], input[type="password"], input[type="number"], select, textarea {
       background: var(--input-bg); border: 1px solid var(--border-strong); color: var(--text);
-      border-radius: var(--radius-sm); padding: 7px 11px; font-size: 13px; outline: none;
-      font-family: inherit; transition: border-color .14s, box-shadow .14s;
+      border-radius: 9px; padding: 8px 12px; min-height: 36px; font-size: 13px; outline: none;
+      font-family: inherit; transition: border-color .15s, box-shadow .15s, background .15s;
+    }
+    input[type="text"]:hover, input[type="password"]:hover, input[type="number"]:hover, select:hover {
+      border-color: var(--muted);
     }
     input:focus, select:focus, textarea:focus {
       border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft);
     }
-    select { cursor: pointer; }
+    select { cursor: pointer; padding-right: 26px; }
     code, .mono {
       font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px;
       background: var(--code-bg); padding: 2px 6px; border-radius: 5px;
     }
     .muted { color: var(--muted); font-size: 12.5px; }
+
+    /* ==================== 3 列宿主选择卡片 ==================== */
+    .host-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .host-card {
+      border: 1.5px solid var(--border); border-radius: var(--radius-md);
+      background: var(--bg-subtle); padding: 14px 15px;
+      display: flex; flex-direction: column; justify-content: space-between; gap: 10px;
+      transition: border-color .15s, background .15s, box-shadow .15s;
+    }
+    .host-card:hover { border-color: var(--border-strong); }
+    .host-card.active {
+      border-color: var(--accent); background: var(--accent-soft);
+      box-shadow: 0 2px 10px rgba(37, 99, 235, .08);
+    }
+    .host-card-title { font-weight: 700; font-size: 13.5px; display: flex; align-items: center; gap: 6px; }
+    .host-card-desc { font-size: 12px; color: var(--muted); line-height: 1.45; }
+
+    /* ==================== 标签芯片输入框（唤醒词 / 话题词） ==================== */
+    .setting-row.vertical { flex-direction: column; align-items: stretch; gap: 10px; }
+    .setting-row.vertical .setting-head {
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+    }
+    .tag-editor {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
+      padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border-strong);
+      background: var(--input-bg); min-height: 44px; transition: border-color .15s, box-shadow .15s;
+    }
+    .tag-editor:focus-within {
+      border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    .tag-chip {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 4px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 500;
+      background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border);
+    }
+    .tag-chip button {
+      border: none; background: none; color: inherit; cursor: pointer;
+      padding: 0 2px; font-size: 13px; line-height: 1; opacity: .75;
+    }
+    .tag-chip button:hover { opacity: 1; }
+    .tag-input-inline {
+      border: none !important; box-shadow: none !important; background: transparent !important;
+      padding: 4px 6px !important; min-height: 28px !important; flex: 1; min-width: 150px;
+      font-size: 13px;
+    }
+
+    /* ==================== DSS 统一风格 MCP 连接配置面板 ==================== */
+    .mcp-code-box {
+      margin: 0; padding: 16px 18px; border-radius: 12px;
+      background: #141821; color: #e2e8f0; border: 1px solid rgba(148, 163, 184, .18);
+      font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+      font-size: 12.5px; line-height: 1.65; overflow-x: auto; white-space: pre;
+    }
+    [data-theme="light"] .mcp-code-box {
+      background: #181c24; color: #eef2f7; border-color: #262c38;
+    }
+    .mcp-tool-grid {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+    }
+    .mcp-tool-card {
+      padding: 11px 14px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--bg-subtle); display: flex; flex-direction: column; gap: 4px;
+    }
+    .mcp-tool-name {
+      font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; font-weight: 700;
+      color: var(--accent);
+    }
+    @media (max-width: 1100px) {
+      .host-grid, .mcp-tool-grid { grid-template-columns: 1fr; }
+    }
 
     /* ==================== 四步引导卡片 ==================== */
     .step-card {
@@ -559,31 +632,36 @@
                 </div>
               </div>
 
-              <!-- 卡片 ②：绑定宿主工作区 -->
-              <div class="card col">
+              <!-- 卡片 ②：选择宿主与工作区（清晰双段式：上选宿主，下配该宿主专属参数） -->
+              <div class="card col" style="gap:14px;">
                 <div class="card-hd" style="margin-bottom:0;">
-                  <div class="card-title"><span class="badge accent">②</span> 绑定宿主工作区</div>
-                  <div class="row">
-                    <button class="btn primary sm" onclick="loadRemoteHostWorkspaces()">🔄 拉取工作区</button>
-                    <button class="btn sm" onclick="probeDriver('dsh-desktop-connector')">🔍 探测 DSH</button>
-                  </div>
+                  <div class="card-title"><span class="badge accent">②</span> 选择默认宿主与工作区</div>
+                  <span class="badge" id="acc-active-host-badge">DSH Desktop</span>
                 </div>
-                <div class="muted">决定自动建会话以及你在 QQ 发 <code>/new</code> 新建隔离会话的归属目录。</div>
+                <div class="muted">每个 QQ 账号选一个默认宿主；<strong>如需同时用多个宿主</strong>，既可再添加 QQ 账号分别绑不同宿主，也可去「会话与规则 → 宿主会话」给单个群/私聊单独指定宿主。</div>
 
-                <div class="subpanel col">
+                <!-- 3 列并排宿主选择卡片 -->
+                <div class="host-grid" id="driver-cards"></div>
+                <div id="migration-preview-box" class="subpanel muted" style="display:none;"></div>
+
+                <!-- 宿主专属配置区（按当前所选宿主动态显示，互不杂糅） -->
+                <div id="host-cfg-dsh-connector" class="subpanel col">
                   <div class="row" style="justify-content:space-between;">
                     <span>当前工作区：<strong id="acc-ws-current" style="color:var(--accent);">--</strong></span>
-                    <span id="ws-fetch-status" class="muted"></span>
+                    <div class="row">
+                      <span id="ws-fetch-status" class="muted"></span>
+                      <button class="btn primary sm" onclick="loadRemoteHostWorkspaces()">🔄 拉取工作区</button>
+                      <button class="btn sm" onclick="probeDriver('dsh-desktop-connector')">🔍 探测 DSH</button>
+                    </div>
                   </div>
                   <div class="row">
                     <select id="host-ws-select" style="flex:1;" onchange="pickHostWorkspace()">
-                      <option value="">点击右上角「🔄 拉取工作区」获取真实列表...</option>
+                      <option value="">点击「🔄 拉取工作区」获取 DSH 真实工作区...</option>
                     </select>
                     <button class="btn primary sm" onclick="saveSelectedHostWorkspace()">应用工作区</button>
                   </div>
-
                   <details class="fold">
-                    <summary>高级与备选：手动路径 / DSH 插件地址 / 切换其他宿主（Codex / CLI）</summary>
+                    <summary>备选设置：手动工作区路径 / DSH 插件端口与安装命令</summary>
                     <div class="fold-body col">
                       <div class="row">
                         <span class="muted">手动路径：</span>
@@ -592,15 +670,41 @@
                       </div>
                       <div class="row">
                         <span class="muted">DSH 接入器：</span>
-                        <input type="text" id="real-dshc-url" value="http://127.0.0.1:3790" style="width:185px;" />
-                        <input type="password" id="real-dshc-token" placeholder="Token（可选）" style="width:130px;" />
+                        <input type="text" id="real-dshc-url" value="http://127.0.0.1:3790" style="width:200px;" />
+                        <input type="password" id="real-dshc-token" placeholder="Token（可选）" style="width:140px;" />
                         <button class="btn sm" onclick="saveRealDriver('dshConnector')">保存</button>
                       </div>
-                      <div class="muted">DSH 插件安装/更新：<code>dsh plugin --profile desktop add file:C:/Workspace/DSS-Soul-System/DSS-QQ-Bridge/dsh-connector</code></div>
-                      <div id="driver-cards" class="stack-sm"></div>
-                      <div id="migration-preview-box" class="subpanel muted" style="display:none;"></div>
+                      <div class="muted">DSH 插件安装/更新：<code class="notranslate" translate="no">dsh plugin --profile desktop add file:C:/Workspace/DSS-Soul-System/DSS-QQ-Bridge/dsh-connector</code></div>
                     </div>
                   </details>
+                </div>
+
+                <div id="host-cfg-codex" class="subpanel col" style="display:none;">
+                  <div class="row" style="justify-content:space-between;">
+                    <strong style="font-size:13.5px;">Codex App Server 本机配置</strong>
+                    <button class="btn sm" onclick="probeDriver('codex-real-app-server')">🔍 探测 Codex CLI</button>
+                  </div>
+                  <div class="row">
+                    <span class="muted">Codex 命令：</span>
+                    <input type="text" id="real-codex-cmd" value="codex" placeholder="codex 或绝对路径" style="width:180px;" />
+                    <span class="muted">工作目录：</span>
+                    <input type="text" id="real-codex-cwd" placeholder="例如 C:\Workspace\QQ" style="flex:1;" />
+                    <button class="btn primary sm" onclick="saveRealDriver('codex')">保存</button>
+                  </div>
+                </div>
+
+                <div id="host-cfg-dsh-cli" class="subpanel col" style="display:none;">
+                  <div class="row" style="justify-content:space-between;">
+                    <strong style="font-size:13.5px;">DSH Headless CLI 本机配置</strong>
+                    <button class="btn sm" onclick="probeDriver('dsh-real-headless')">🔍 探测 DSH CLI</button>
+                  </div>
+                  <div class="row">
+                    <span class="muted">Profile：</span>
+                    <input type="text" id="real-dsh-profile" value="headless" style="width:130px;" />
+                    <span class="muted">工作目录：</span>
+                    <input type="text" id="real-dsh-cwd" placeholder="例如 C:\Workspace\QQ" style="flex:1;" />
+                    <button class="btn primary sm" onclick="saveRealDriver('dsh')">保存</button>
+                  </div>
                 </div>
               </div>
 
@@ -798,28 +902,42 @@
         </div>
       </section>
 
-      <!-- ==================== 4. QQ 工具与表情 ==================== -->
+      <!-- ==================== 4. QQ 工具与表情（统一 DSS 艺术工坊 / 语音室 MCP 格式） ==================== -->
       <section class="tab-pane" id="tab-tools">
         <div class="col" style="gap:16px;">
+          <!-- 统一风格 MCP 连接配置卡片 -->
+          <div class="card col" style="gap:14px;">
+            <div class="row" style="justify-content:space-between;align-items:flex-start;">
+              <div>
+                <div class="card-title" style="font-size:16px;">Agent 连接 · MCP (Model Context Protocol)</div>
+                <div class="muted" style="margin-top:4px;">让 DeepSeek Harness、Codex、Antigravity 或 Cursor 等宿主直接调用本机 QQ 桥接工具（桥不碰模型与语音室/艺术工坊，一切由 Agent 自主调度）。</div>
+              </div>
+              <span class="badge ok" id="mcp-service-pill">本机服务在线 · http://127.0.0.1:3789</span>
+            </div>
+
+            <div class="row" style="justify-content:space-between;">
+              <strong style="font-size:13px;color:var(--text-2);">选择宿主配置格式</strong>
+              <div class="row">
+                <div class="seg-tabs">
+                  <div class="seg-tab active" id="mcp-fmt-json" onclick="switchMcpFormat('json')">通用 MCP JSON</div>
+                  <div class="seg-tab" id="mcp-fmt-codex" onclick="switchMcpFormat('codex')">Codex CLI 单次命令</div>
+                </div>
+                <button class="btn primary sm" id="btn-copy-mcp" onclick="copyMcpConfig()">📋 一键复制配置</button>
+              </div>
+            </div>
+
+            <pre class="mcp-code-box notranslate" translate="no" id="mcp-code-display">加载中...</pre>
+
+            <div class="muted" id="mcp-entry-hint">桥接入口：加载中...（在 DeepSeek Harness 等宿主中添加此配置，已有其他服务时仅合并 <code>dss_qq_bridge</code>；请保持本机 QQ 桥服务运行）。</div>
+          </div>
+
+          <!-- 已开放给 Agent 的 MCP 工具清单 -->
           <div class="card col">
-            <div class="card-hd" style="margin-bottom:0;">
-              <div class="card-title">🧰 给 Agent 的 QQ MCP 工具集（10 个工具）</div>
-              <button class="btn primary sm" onclick="copyMcpConfig()">📋 复制 MCP 路径</button>
+            <div>
+              <div class="card-title">已开放给 Agent 的 MCP 工具清单（10 个工具）</div>
+              <div class="muted" style="margin-top:3px;">全部工具均受全局急停与会话开放边界保护，未开放的群无法通过工具外发。</div>
             </div>
-            <div class="muted">QQ 桥只负责把消息与媒体收发到 QQ，不管模型、语音室或艺术工坊——一切由宿主里的 Agent 自主调度。将以下 stdio MCP 配进 DSH / Codex 即可：</div>
-            <div class="subpanel mono" style="word-break:break-all;">command: "node" &nbsp;|&nbsp; args: ["C:/Workspace/DSS-Soul-System/DSS-QQ-Bridge/dist/src/mcp/qq-mcp-server.js"]</div>
-            <div class="chip-wrap">
-              <code>qq_list_open_sessions</code>
-              <code>qq_send_voice</code>
-              <code>qq_send_image</code>
-              <code>qq_send_video</code>
-              <code>qq_send_poke</code>
-              <code>qq_react_emoji</code>
-              <code>qq_collect_sticker</code>
-              <code>qq_search_stickers</code>
-              <code>qq_send_sticker</code>
-              <code>qq_manage_sticker</code>
-            </div>
+            <div class="mcp-tool-grid" id="mcp-tool-grid"></div>
           </div>
 
           <div class="grid-2">
@@ -1170,20 +1288,44 @@
       if (dshcUrl && document.activeElement !== dshcUrl && STATE.realDriverConfigs?.dshConnector?.endpointUrl) {
         dshcUrl.value = STATE.realDriverConfigs.dshConnector.endpointUrl;
       }
+      const codexCmd = document.getElementById('real-codex-cmd');
+      const codexCwd = document.getElementById('real-codex-cwd');
+      if (codexCmd && document.activeElement !== codexCmd) codexCmd.value = STATE.realDriverConfigs?.codex?.command || 'codex';
+      if (codexCwd && document.activeElement !== codexCwd) codexCwd.value = acc.workspaceDir || STATE.realDriverConfigs?.codex?.cwd || '';
+      const dshProf = document.getElementById('real-dsh-profile');
+      const dshCwd = document.getElementById('real-dsh-cwd');
+      if (dshProf && document.activeElement !== dshProf) dshProf.value = STATE.realDriverConfigs?.dsh?.profile || 'headless';
+      if (dshCwd && document.activeElement !== dshCwd) dshCwd.value = acc.workspaceDir || STATE.realDriverConfigs?.dsh?.cwd || '';
 
+      // 切换对应宿主专属配置区
+      const activeDrv = STATE.drivers.find(d => d.driverId === acc.driverId);
+      const badgeEl = document.getElementById('acc-active-host-badge');
+      if (badgeEl) badgeEl.textContent = activeDrv?.displayName || acc.driverId;
+      document.getElementById('host-cfg-dsh-connector').style.display = acc.driverId === 'dsh-desktop-connector' ? 'flex' : 'none';
+      document.getElementById('host-cfg-codex').style.display = acc.driverId === 'codex-real-app-server' ? 'flex' : 'none';
+      document.getElementById('host-cfg-dsh-cli').style.display = acc.driverId === 'dsh-real-headless' ? 'flex' : 'none';
+
+      const iconMap = { 'dsh-desktop-connector': '🖥️', 'codex-real-app-server': '⚡', 'dsh-real-headless': '⌨️' };
+      const shortNameMap = {
+        'dsh-desktop-connector': 'DSH Desktop',
+        'codex-real-app-server': 'Codex App Server',
+        'dsh-real-headless': 'DSH CLI',
+      };
       document.getElementById('driver-cards').innerHTML = STATE.drivers.map(d => {
         const cur = d.driverId === acc.driverId;
         const p = STATE.driverProbes?.[d.driverId];
         return `
-          <div class="subpanel row" style="justify-content:space-between;padding:10px 12px;">
-            <div>
-              <strong style="font-size:13px;">${escapeHtml(d.displayName)}</strong>
-              ${p ? `<span class="badge ${p.online ? 'ok' : 'warn'}" style="margin-left:6px;">${p.online ? '在线' : '离线'}</span>` : ''}
-              <div class="muted" style="font-size:11.5px;margin-top:2px;">${escapeHtml(p?.reason || d.notes)}</div>
+          <div class="host-card ${cur ? 'active' : ''}">
+            <div class="stack-sm" style="gap:6px;">
+              <div class="row" style="justify-content:space-between;">
+                <span class="host-card-title">${iconMap[d.driverId] || '🔌'} ${escapeHtml(shortNameMap[d.driverId] || d.displayName)}</span>
+                ${p ? `<span class="badge ${p.online ? 'ok' : 'warn'}">${p.online ? '在线' : '离线'}</span>` : (cur ? '<span class="badge ok">当前</span>' : '')}
+              </div>
+              <div class="host-card-desc">${escapeHtml(p?.reason || d.notes)}</div>
             </div>
-            <div class="row">
+            <div class="row" style="justify-content:space-between;">
               <button class="btn xs" onclick="probeDriver('${d.driverId}')">探测</button>
-              ${cur ? '<span class="badge ok">当前</span>' : `<button class="btn primary xs" onclick="previewMigration('${d.driverId}')">切换</button>`}
+              ${cur ? '<span class="badge accent">✓ 使用中</span>' : `<button class="btn primary xs" onclick="previewMigration('${d.driverId}')">切换到此宿主</button>`}
             </div>
           </div>
         `;
@@ -1343,15 +1485,28 @@
 
       if (ACTIVE_SESS_SUBTAB === 'binding') {
         const b = s.hostBinding;
+        const effectiveDrvId = s.driverId || acc?.driverId || 'dsh-desktop-connector';
+        const effectiveDrv = STATE.drivers.find(d => d.driverId === effectiveDrvId);
         box.innerHTML = `
           <div class="col" style="gap:14px;">
             <div class="subpanel row" style="justify-content:space-between;">
               <div class="stack-sm" style="gap:4px;">
-                <span class="muted">当前绑定的宿主会话</span>
+                <span class="muted">当前绑定的宿主与会话</span>
                 <strong style="font-size:15px;color:var(--accent);">${b?.hostSessionId ? escapeHtml(b.hostSessionTitle || '已绑定宿主会话') : '尚未绑定（发第一条消息自动新建）'}</strong>
-                <span class="muted">工作区：<strong>${escapeHtml(acc?.workspaceName || acc?.workspaceDir || '默认')}</strong> · 已聊 ${b?.turnCount || 0} 轮 · QQ 里发 <code>/new</code> 可随时新开会话</span>
+                <span class="muted">负责宿主：<strong>${escapeHtml(effectiveDrv?.displayName || effectiveDrvId)}</strong>${s.driverId ? '（本会话单独指定）' : '（跟随账号默认）'} · 工作区：<strong>${escapeHtml(acc?.workspaceName || acc?.workspaceDir || '默认')}</strong> · 已聊 ${b?.turnCount || 0} 轮</span>
               </div>
               <span class="badge ${b?.hostSessionId ? 'ok' : 'warn'}">${b?.hostSessionId ? '已绑定' : '自动建'}</span>
+            </div>
+
+            <div class="subpanel row" style="justify-content:space-between;">
+              <div>
+                <strong style="font-size:13.5px;">多宿主路由：为当前会话单独指定宿主（可选）</strong>
+                <div class="muted">同一 QQ 号可以让私聊/熟人群连 DSH Desktop，工作群连 Codex App Server，互不冲突。</div>
+              </div>
+              <select style="min-width:230px;" onchange="setSessionDriver('${s.sessionId}', this.value)">
+                <option value="" ${!s.driverId ? 'selected' : ''}>跟随账号默认宿主</option>
+                ${STATE.drivers.map(d => `<option value="${escapeHtml(d.driverId)}" ${s.driverId === d.driverId ? 'selected' : ''}>单独使用：${escapeHtml(d.displayName)}</option>`).join('')}
+              </select>
             </div>
 
             <div class="subpanel col">
@@ -1368,7 +1523,7 @@
               <details class="fold">
                 <summary>备选：查看底层 Session ID 或手动输入 ID</summary>
                 <div class="fold-body col">
-                  <div class="muted">当前底层 ID：<code>${escapeHtml(b?.hostSessionId || '未分配')}</code></div>
+                  <div class="muted">当前底层 ID：<code class="notranslate" translate="no">${escapeHtml(b?.hostSessionId || '未分配')}</code></div>
                   <div class="row">
                     <input type="text" id="bind-host-sid-input" placeholder="粘贴宿主 Session ID" style="flex:1;" />
                     <button class="btn sm" onclick="bindHostSession('${s.sessionId}', false)">按 ID 绑定</button>
@@ -1405,12 +1560,13 @@
                 <label class="muted row-nowrap"><input type="checkbox" ${trig.poke ? 'checked' : ''} onchange="toggleTrigger('${s.sessionId}','poke',this.checked)"> 戳一戳</label>
               </div>`,
             })}
-            ${renderSettingRow({
+            ${renderTagSettingRow({
+              sessionId: s.sessionId,
+              key: 'wakeWordList',
               title: '句首唤醒词',
-              desc: '仅认发言人自己句首呼叫，逗号分隔（例如：星见, 小星）。',
+              desc: '仅认发言人自己在句首直接呼叫的名字。输入词后按「回车」或点右侧按钮即可添加，点词上的 × 直接删除。',
               field: r.wakeWordList,
-              controlHtml: `<input type="text" id="wake-words-in" value="${escapeHtml(r.wakeWordList.effectiveValue.join(', '))}" style="width:210px;" />
-                <button class="btn sm" onclick="saveWakeWords('${s.sessionId}')">保存</button>`,
+              placeholder: '输入唤醒词后按回车添加（如 星见）...',
             })}
             ${renderSettingRow({
               title: '连发合并等待',
@@ -1440,12 +1596,13 @@
               field: r.multiStepReply,
               controlHtml: selectBool(s.sessionId, 'multiStepReply', r.multiStepReply.effectiveValue),
             })}
-            ${renderSettingRow({
+            ${renderTagSettingRow({
+              sessionId: s.sessionId,
+              key: 'naturalTopics',
               title: '自然参与关注话题词',
-              desc: '仅在「自然参与」模式下生效：填入关心的话题词（逗号分隔），命中才顺嘴搭话；留空则按疑问/互动语气轻判断。',
+              desc: '仅在「自然参与」模式下生效：添加关心的话题词后，命中才顺嘴搭话；留空则按疑问/互动语气轻判断。',
               field: r.naturalTopics,
-              controlHtml: `<input type="text" id="natural-topics-in" value="${escapeHtml((r.naturalTopics.effectiveValue || []).join(', '))}" placeholder="例如：画图, 星空, 游戏" style="width:210px;" />
-                <button class="btn sm" onclick="saveNaturalTopics('${s.sessionId}')">保存</button>`,
+              placeholder: '输入话题词后按回车添加（如 画图、星空）...',
             })}
             ${renderSettingRow({
               title: '空 @ 等待补句',
@@ -1762,12 +1919,33 @@
       await refreshState();
     }
     async function saveRealDriver(target) {
-      await api('/api/drivers/config', {
-        target,
-        endpointUrl: document.getElementById('real-dshc-url').value.trim(),
-        token: document.getElementById('real-dshc-token').value.trim() || undefined,
-      });
-      await probeDriver('dsh-desktop-connector');
+      const acc = getSelectedAccount();
+      if (target === 'dshConnector') {
+        await api('/api/drivers/config', {
+          target,
+          endpointUrl: document.getElementById('real-dshc-url').value.trim(),
+          token: document.getElementById('real-dshc-token').value.trim() || undefined,
+        });
+        await probeDriver('dsh-desktop-connector');
+      } else if (target === 'codex') {
+        const cwd = document.getElementById('real-codex-cwd').value.trim();
+        await api('/api/drivers/config', {
+          target,
+          command: document.getElementById('real-codex-cmd').value.trim() || 'codex',
+          cwd: cwd || undefined,
+        });
+        if (acc && cwd) await api('/api/accounts/update', { accountId: acc.accountId, workspaceDir: cwd, workspaceName: cwd.split(/[\\/]/).pop() || cwd });
+        await probeDriver('codex-real-app-server');
+      } else if (target === 'dsh') {
+        const cwd = document.getElementById('real-dsh-cwd').value.trim();
+        await api('/api/drivers/config', {
+          target,
+          profile: document.getElementById('real-dsh-profile').value.trim() || 'headless',
+          cwd: cwd || undefined,
+        });
+        if (acc && cwd) await api('/api/accounts/update', { accountId: acc.accountId, workspaceDir: cwd, workspaceName: cwd.split(/[\\/]/).pop() || cwd });
+        await probeDriver('dsh-real-headless');
+      }
     }
     async function probeDriver(driverId) {
       const res = await api('/api/drivers/probe', { driverId });
@@ -2022,9 +2200,121 @@
       `;
     }
 
-    function copyMcpConfig() {
-      navigator.clipboard?.writeText('C:/Workspace/DSS-Soul-System/DSS-QQ-Bridge/dist/src/mcp/qq-mcp-server.js');
-      alert('已复制 MCP 脚本路径，command 填 node 即可！');
+    let MCP_CONFIG_DATA = null;
+    let MCP_FORMAT = 'json';
+    const MCP_TOOL_CATALOG = [
+      { name: 'qq_list_open_sessions', desc: '查询当前已开放收发的 QQ 私聊与群聊会话列表及合法 sessionId。' },
+      { name: 'qq_send_voice', desc: '将本机已生成的音频文件（如语音室生成的 WAV/MP3）作为 QQ 语音条发回原会话。' },
+      { name: 'qq_send_image', desc: '将本机图片（如艺术工坊成图）发回指定已开放的 QQ 会话。' },
+      { name: 'qq_send_video', desc: '将本机 MP4 视频作品单独发送至指定已开放的 QQ 会话。' },
+      { name: 'qq_send_poke', desc: '在指定 QQ 群或私聊里主动戳一戳对方。' },
+      { name: 'qq_react_emoji', desc: '给指定 QQ 会话中的某条消息贴 QQ 表情回应（set_msg_emoji_like）。' },
+      { name: 'qq_collect_sticker', desc: '下载并收藏对方发来的自定义 QQ 表情包到本地 data/stickers/ 图库。' },
+      { name: 'qq_search_stickers', desc: '按名称、角色或情绪标签检索已收藏的自定义 QQ 表情包。' },
+      { name: 'qq_send_sticker', desc: '将已收藏的自定义表情包以 QQ 表情形态发到指定会话。' },
+      { name: 'qq_manage_sticker', desc: '纠偏重命名或删除本地表情包库中的自定义表情。' },
+    ];
+
+    function renderTagSettingRow({ sessionId, key, title, desc, field, placeholder }) {
+      const isOverridden = field?.source === 'session-override';
+      const srcBadge = isOverridden
+        ? `<span class="badge purple">本会话覆盖</span>`
+        : field?.source === 'template'
+          ? `<span class="badge accent">${escapeHtml(field.sourceLabel)}</span>`
+          : `<span class="badge">默认</span>`;
+      const resetBtn = isOverridden
+        ? `<button class="btn xs ghost" onclick="clearOverride('${sessionId}','${key}')">重置</button>`
+        : '';
+      const list = Array.isArray(field?.effectiveValue) ? field.effectiveValue : [];
+      const inputId = `tag-in-${key}`;
+      return `
+        <div class="setting-row vertical">
+          <div class="setting-head">
+            <div class="setting-info">
+              <div class="setting-label">${title} ${srcBadge}</div>
+              <div class="setting-desc">${desc}</div>
+            </div>
+            ${resetBtn}
+          </div>
+          <div class="tag-editor" onclick="document.getElementById('${inputId}')?.focus()">
+            ${list.map((w, idx) => `<span class="tag-chip">${escapeHtml(w)}<button type="button" onclick="event.stopPropagation();removeTagItem('${sessionId}','${key}',${idx})" title="删除">×</button></span>`).join('')}
+            <input type="text" id="${inputId}" class="tag-input-inline" placeholder="${escapeHtml(placeholder)}"
+              onkeydown="if(event.key==='Enter'||event.key===','||event.key==='，'){event.preventDefault();addTagItem('${sessionId}','${key}','${inputId}');}" />
+            <button type="button" class="btn xs primary" onclick="event.stopPropagation();addTagItem('${sessionId}','${key}','${inputId}')">+ 添加</button>
+          </div>
+        </div>
+      `;
+    }
+
+    async function addTagItem(sessionId, key, inputId) {
+      const el = document.getElementById(inputId);
+      if (!el) return;
+      const parts = el.value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+      if (!parts.length) return;
+      const cur = getSelectedSession()?.resolved?.[key]?.effectiveValue || [];
+      const next = Array.from(new Set([...cur, ...parts]));
+      el.value = '';
+      await api('/api/session/update', { sessionId, overrides: { [key]: next } });
+      await refreshState();
+    }
+
+    async function removeTagItem(sessionId, key, idx) {
+      const cur = [...(getSelectedSession()?.resolved?.[key]?.effectiveValue || [])];
+      cur.splice(idx, 1);
+      await api('/api/session/update', { sessionId, overrides: { [key]: cur } });
+      await refreshState();
+    }
+
+    async function setSessionDriver(sessionId, driverId) {
+      await api('/api/session/update', { sessionId, driverId: driverId || null });
+      await refreshState();
+    }
+
+    async function loadMcpConfig() {
+      try {
+        MCP_CONFIG_DATA = await api('/api/mcp-config');
+        renderMcpPanel();
+      } catch { /* ignore */ }
+    }
+
+    function switchMcpFormat(fmt) {
+      MCP_FORMAT = fmt;
+      document.getElementById('mcp-fmt-json')?.classList.toggle('active', fmt === 'json');
+      document.getElementById('mcp-fmt-codex')?.classList.toggle('active', fmt === 'codex');
+      renderMcpPanel();
+    }
+
+    function renderMcpPanel() {
+      const pill = document.getElementById('mcp-service-pill');
+      const box = document.getElementById('mcp-code-display');
+      const hint = document.getElementById('mcp-entry-hint');
+      const grid = document.getElementById('mcp-tool-grid');
+      if (grid && !grid.children.length) {
+        grid.innerHTML = MCP_TOOL_CATALOG.map(t => `
+          <div class="mcp-tool-card">
+            <div class="mcp-tool-name notranslate" translate="no">${escapeHtml(t.name)}</div>
+            <div class="muted" style="font-size:12px;">${escapeHtml(t.desc)}</div>
+          </div>
+        `).join('');
+      }
+      if (!MCP_CONFIG_DATA?.ok) return;
+      if (pill) pill.textContent = `本机服务在线 · ${MCP_CONFIG_DATA.bridgeUrl}`;
+      if (box) box.textContent = MCP_FORMAT === 'codex' ? MCP_CONFIG_DATA.codexCli : MCP_CONFIG_DATA.genericJson;
+      if (hint) {
+        hint.innerHTML = `桥接入口：<code class="notranslate" translate="no">${escapeHtml(MCP_CONFIG_DATA.entryScript)}</code>（在 DeepSeek Harness 等宿主中添加此配置，已有其他服务时仅合并 <code class="notranslate" translate="no">dss_qq_bridge</code>；请保持本机 QQ 桥服务运行）。`;
+      }
+    }
+
+    async function copyMcpConfig() {
+      const txt = MCP_FORMAT === 'codex' ? MCP_CONFIG_DATA?.codexCli : MCP_CONFIG_DATA?.genericJson;
+      if (!txt) return;
+      await navigator.clipboard?.writeText(txt);
+      const btn = document.getElementById('btn-copy-mcp');
+      if (btn) {
+        const old = btn.textContent;
+        btn.textContent = '✅ 已复制配置';
+        setTimeout(() => { btn.textContent = old; }, 1800);
+      }
     }
     async function saveAsrConfig() {
       await api('/api/asr-fallback/config', {
@@ -2054,6 +2344,7 @@
 
     initTheme();
     refreshState();
+    loadMcpConfig();
     connectWS();
   </script>
 </body>

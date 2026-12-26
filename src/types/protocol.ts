@@ -232,6 +232,8 @@ export interface SessionConfig {
   groupTag?: string;
   /** 是否置顶收藏 */
   favorite?: boolean;
+  /** 可选：为当前会话单独指定宿主驱动（留空表示跟随账号默认宿主，实现同一 QQ 号不同群连不同宿主） */
+  driverId?: string;
   open: boolean;
   paused: boolean;
   templateId: TemplateId | null;

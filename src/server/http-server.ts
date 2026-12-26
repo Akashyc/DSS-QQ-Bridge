@@ -48,6 +48,40 @@ export function createBridgeHttpServer(engine: DSSQQBridgeEngine) {
         return sendJson(res, 200, engine.getSnapshot());
       }
 
+      // --- 统一 DSS 风格的 MCP 连接配置生成（动态读取本机 node.exe 与工程绝对路径） ---
+      if (method === 'GET' && pathname === '/api/mcp-config') {
+        const projectRoot = path.resolve(__dirname, '../../..');
+        const entryScript = path.join(projectRoot, 'dist', 'src', 'mcp', 'qq-mcp-server.js');
+        const bridgeUrl = `http://${req.headers.host || '127.0.0.1:3789'}`;
+        const serverConfig = {
+          command: process.execPath,
+          args: [entryScript],
+          cwd: projectRoot,
+          env: {
+            DSS_QQ_BRIDGE_URL: bridgeUrl,
+          },
+        };
+        const genericJson = JSON.stringify(
+          {
+            mcpServers: {
+              dss_qq_bridge: serverConfig,
+            },
+          },
+          null,
+          2,
+        );
+        const codexCli = `codex mcp add dss_qq_bridge --env DSS_QQ_BRIDGE_URL=${bridgeUrl} -- "${process.execPath}" "${entryScript}"`;
+        return sendJson(res, 200, {
+          ok: true,
+          bridgeUrl,
+          entryScript,
+          projectRoot,
+          nodePath: process.execPath,
+          genericJson,
+          codexCli,
+        });
+      }
+
       // --- 自定义表情包图片缩略图直出 ---
       const stickerFileMatch = pathname.match(/^\/api\/stickers\/file\/([^/]+)$/);
       if (method === 'GET' && stickerFileMatch) {
@@ -267,6 +301,7 @@ export function createBridgeHttpServer(engine: DSSQQBridgeEngine) {
           remark?: string;
           groupTag?: string;
           favorite?: boolean;
+          driverId?: string | null;
           open?: boolean;
           paused?: boolean;
           templateId?: TemplateId | null;
