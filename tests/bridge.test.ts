@@ -1754,3 +1754,160 @@ test('语音/图片自动闭环兜底（防漏发+路径脱敏+去重）与表�
   }
 });
 
+test('单会话表情类型权限（官方/自定义/关闭）与发送频率、冷却防刷屏硬约束', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const http = await import('node:http');
+  const { WebSocketServer } = await import('ws');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dss-qq-emoji-policy-'));
+  const sentPayloads: Array<{ action: string; message: Array<{ type: string; data: Record<string, unknown> }> }> = [];
+  const receivedPrompts: string[] = [];
+
+  const obServer = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await new Promise<void>((resolve) => obServer.once('listening', () => resolve()));
+  const obPort = (obServer.address() as { port: number }).port;
+  obServer.on('connection', (ws) => {
+    ws.on('message', (raw) => {
+      const req = JSON.parse(raw.toString()) as {
+        action: string;
+        params?: { message?: Array<{ type: string; data: Record<string, unknown> }> };
+        echo?: string;
+      };
+      if (req.action === 'get_login_info') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: { user_id: 300000001, nickname: '星见' }, echo: req.echo }));
+      } else if (req.action === 'send_group_msg' || req.action === 'send_private_msg') {
+        sentPayloads.push({ action: req.action, message: req.params?.message || [] });
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 9500 + sentPayloads.length }, echo: req.echo }));
+      } else {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: [], echo: req.echo }));
+      }
+    });
+  });
+
+  const dshServer = http.createServer(async (req, res) => {
+    const url = req.url || '';
+    if (req.method === 'POST' && url === '/sessions') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, hostSessionId: 'dsh_emoji_sess', title: '表情策略测试' }));
+      return;
+    }
+    if (req.method === 'POST' && url.includes('/turn-stream')) {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { text?: string };
+      receivedPrompts.push(body.text || '');
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      res.write(`data: ${JSON.stringify({ type: 'done', replyText: '哈哈收到啦 [表情:狗头]' })}\n\n`);
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((resolve) => dshServer.listen(0, '127.0.0.1', () => resolve()));
+  const dshPort = (dshServer.address() as { port: number }).port;
+
+  try {
+    const engine = new DSSQQBridgeEngine({ stateFilePath: path.join(tmpDir, 'state.json'), pacingTimeScale: 0 });
+    engine.updateRealDriverConfig('dshConnector', { endpointUrl: `http://127.0.0.1:${dshPort}` });
+    const acc = engine.addAccount({
+      remark: '表情策略测试号',
+      adapterKind: 'onebot-v11',
+      botSelfId: '300000001',
+      botDisplayName: '星见',
+      driverId: 'dsh-desktop-connector',
+      workspaceDir: tmpDir,
+      agentName: 'Default-Agent',
+      soulId: null,
+    });
+    await engine.connectExternalOneBot({
+      accountId: acc.accountId,
+      wsUrl: `ws://127.0.0.1:${obPort}`,
+      expectedBotId: '300000001',
+      mediaDeliveryMode: 'upload-base64',
+      autoReconnect: false,
+    });
+    engine.setOwnerBinding(acc.accountId, 'private', '100000001', '阿尼姆斯');
+    const sess = engine.createManualSession({
+      accountId: acc.accountId,
+      channelType: 'group',
+      channelId: '200000009',
+      name: '表情测试群',
+    })!;
+
+    // 导入 1 张自定义表情
+    const imp = engine.importStickersFromBuffers({
+      files: [{ filename: '10N01_猫猫搓手.png', dataBase64: Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]).toString('base64') }],
+    });
+    assert.equal(imp.added, 1);
+
+    // 1) 设为「仅自定义表情库 + 高频 + 冷却 60 秒」
+    engine.updateSession(sess.sessionId, {
+      open: true,
+      overrides: { emojiStyle: 'custom-only', emojiFrequency: 'frequent', stickerCooldownSec: 60 },
+    });
+    await engine.ingestMessage({
+      eventId: 'ev_em_1',
+      accountId: acc.accountId,
+      adapterKind: 'onebot-v11',
+      channelType: 'group',
+      channelId: '200000009',
+      channelName: '表情测试群',
+      senderId: '100000001',
+      senderName: '阿尼姆斯',
+      text: '测试只发自定义表情',
+      mentionsBot: true,
+      repliesToBot: false,
+      timestamp: Date.now(),
+    });
+    // Prompt 动态带入策略；回复中的官方小黄脸 [表情:狗头] 已被硬剥离，不会生成 face 段
+    assert.ok(receivedPrompts[0].includes('仅自定义表情库'));
+    assert.ok(receivedPrompts[0].includes('高频'));
+    assert.equal(sentPayloads.some((p) => p.message.some((seg) => seg.type === 'face')), false);
+
+    // 自定义表情第 1 次成功，立刻第 2 次命中 60 秒冷却拦截
+    const stk1 = await engine.sendStickerToSession(sess.sessionId, '猫猫搓手');
+    assert.equal(stk1.ok, true);
+    const stk2 = await engine.sendStickerToSession(sess.sessionId, '猫猫搓手');
+    assert.equal(stk2.ok, false);
+    assert.equal(stk2.status, 'blocked');
+    assert.ok(stk2.detail.includes('冷却中'));
+
+    // 2) 切换为「仅 QQ 官方小黄脸 + 偶尔」
+    sentPayloads.length = 0;
+    engine.updateSession(sess.sessionId, {
+      overrides: { emojiStyle: 'official-only', emojiFrequency: 'rare', stickerCooldownSec: 0 },
+    });
+    await engine.ingestMessage({
+      eventId: 'ev_em_2',
+      accountId: acc.accountId,
+      adapterKind: 'onebot-v11',
+      channelType: 'group',
+      channelId: '200000009',
+      channelName: '表情测试群',
+      senderId: '100000001',
+      senderName: '阿尼姆斯',
+      text: '切回官方表情试试',
+      mentionsBot: true,
+      repliesToBot: false,
+      timestamp: Date.now(),
+    });
+    // 策略变更立即注入新提示；官方小黄脸保留并转成 OneBot face 段；自定义表情被硬拦截
+    assert.ok(receivedPrompts[1].includes('仅允许 QQ 官方小黄脸'));
+    assert.equal(sentPayloads.some((p) => p.message.some((seg) => seg.type === 'face')), true);
+    const stkBlocked = await engine.sendStickerToSession(sess.sessionId, '猫猫搓手');
+    assert.equal(stkBlocked.ok, false);
+    assert.equal(stkBlocked.status, 'blocked');
+
+    await engine.disconnectAccountAdapter(acc.accountId);
+  } finally {
+    for (const c of obServer.clients) c.terminate();
+    obServer.close();
+    dshServer.closeAllConnections?.();
+    dshServer.close();
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+

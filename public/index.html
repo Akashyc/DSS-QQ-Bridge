@@ -1818,6 +1818,35 @@
         box.innerHTML = `
           <div class="settings-group">
             ${renderSettingRow({
+              title: '表情类型权限',
+              desc: '控制本会话允许发哪类表情。设为「仅自定义表情库」会自动拦截官方小黄脸；设为「仅官方小黄脸」会自动拦截自定义表情包。',
+              field: r.emojiStyle,
+              controlHtml: `<select onchange="setOverride('${s.sessionId}','emojiStyle',this.value)">
+                <option value="both" ${r.emojiStyle.effectiveValue === 'both' ? 'selected' : ''}>全部允许（官方小黄脸 + 自定义表情库）</option>
+                <option value="custom-only" ${r.emojiStyle.effectiveValue === 'custom-only' ? 'selected' : ''}>仅使用自定义表情库</option>
+                <option value="official-only" ${r.emojiStyle.effectiveValue === 'official-only' ? 'selected' : ''}>仅使用 QQ 官方小黄脸</option>
+                <option value="off" ${r.emojiStyle.effectiveValue === 'off' ? 'selected' : ''}>关闭所有表情（纯文字）</option>
+              </select>`,
+            })}
+            ${renderSettingRow({
+              title: '发送表情频率',
+              desc: '控制 Agent 在本会话聊天时发表情/斗图的积极程度，修改后下一句立刻生效。',
+              field: r.emojiFrequency,
+              controlHtml: `<select onchange="setOverride('${s.sessionId}','emojiFrequency',this.value)">
+                <option value="off" ${r.emojiFrequency.effectiveValue === 'off' ? 'selected' : ''}>关闭（不主动发表情）</option>
+                <option value="rare" ${r.emojiFrequency.effectiveValue === 'rare' ? 'selected' : ''}>偶尔（约 20%，克制点缀）</option>
+                <option value="normal" ${r.emojiFrequency.effectiveValue === 'normal' ? 'selected' : ''}>适中（约 50%，自然聊天）</option>
+                <option value="frequent" ${r.emojiFrequency.effectiveValue === 'frequent' ? 'selected' : ''}>高频（约 80%，活泼爱斗图）</option>
+                <option value="always" ${r.emojiFrequency.effectiveValue === 'always' ? 'selected' : ''}>每轮都带（100%，几乎每句配表情）</option>
+              </select>`,
+            })}
+            ${renderSettingRow({
+              title: '自定义表情最短冷却（防刷屏）',
+              desc: '限制同一会话两次发送自定义表情包的最短间隔秒数（0 表示不限制，填如 30 秒则 30 秒内最多发 1 张）。',
+              field: r.stickerCooldownSec,
+              controlHtml: `<input type="number" min="0" max="600" value="${r.stickerCooldownSec.effectiveValue}" style="width:78px;" onchange="setOverride('${s.sessionId}','stickerCooldownSec',Math.max(0, Number(this.value)||0))" /><span class="muted">秒</span>`,
+            })}
+            ${renderSettingRow({
               title: '长文字回复策略',
               desc: '「按语义分段」会在保留代码块与链接的前提下，每约 220 字错峰发一条，更像真人打字。',
               field: r.longText,

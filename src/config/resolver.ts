@@ -73,6 +73,9 @@ export function resolveSessionPreferences(
     quoteOriginal: resolveField('quoteOriginal'),
     atSender: resolveField('atSender'),
     longText: resolveField('longText'),
+    emojiStyle: resolveField('emojiStyle'),
+    emojiFrequency: resolveField('emojiFrequency'),
+    stickerCooldownSec: resolveField('stickerCooldownSec'),
     voiceReply: resolveField('voiceReply'),
     voiceShortMaxChars: resolveField('voiceShortMaxChars'),
     imageReply: resolveField('imageReply'),
@@ -126,6 +129,19 @@ export function resolveSessionPreferences(
   if (resolved.reactionOnMention.value && account.adapterKind === 'official-sdk') {
     resolved.reactionOnMention.effectiveValue = false;
     resolved.reactionOnMention.degradedReason = '腾讯官方 QQ 机器人暂不支持给群消息贴表情回应';
+  }
+
+  if (
+    (resolved.emojiStyle.value === 'custom-only' || resolved.emojiStyle.value === 'both') &&
+    !account.capabilities.canSendImage
+  ) {
+    resolved.emojiStyle.effectiveValue = resolved.emojiStyle.value === 'both' ? 'official-only' : 'off';
+    resolved.emojiStyle.degradedReason = '当前接入通道不支持发图，已自动关闭自定义表情包';
+  }
+
+  if (resolved.emojiStyle.effectiveValue === 'off' && resolved.emojiFrequency.value !== 'off') {
+    resolved.emojiFrequency.effectiveValue = 'off';
+    resolved.emojiFrequency.degradedReason = '已关闭本会话所有表情，频率自动降为关闭';
   }
 
   if (resolved.imageGenEnabled.value) {

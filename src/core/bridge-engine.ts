@@ -33,6 +33,7 @@ import { CodexAppServerDriver } from '../drivers/codex-app-server-driver.js';
 import type { QQAdapter } from '../adapters/adapter.js';
 import { OneBotV11Adapter } from '../adapters/onebot-v11.js';
 import { OfficialQQAdapter } from '../adapters/official-qq.js';
+import { stripQQFaceTags } from '../adapters/qq-faces.js';
 import { AdaptivePacingEngine } from './pacing.js';
 import { CreativeTaskManager } from './task-manager.js';
 
@@ -95,6 +96,8 @@ export class DSSQQBridgeEngine {
   private readonly recentSessionImages = new Map<string, Array<{ url?: string; file?: string; timestamp: number }>>();
   /** 近 5 分钟已通过 MCP/兜底发送过的本机媒体路径，防重复发两条语音/图片 */
   private readonly recentMediaSent = new Map<string, number>();
+  /** 单会话上次发送自定义表情时间戳，用于 stickerCooldownSec 防刷屏冷却 */
+  private readonly lastStickerSentAt = new Map<string, number>();
   private readonly stickersDir: string;
   private readonly liveStream: LiveStreamItem[] = [];
   private readonly diagnostics: DiagnosticRecord[] = [];
@@ -1603,6 +1606,52 @@ export class DSSQQBridgeEngine {
     sessionId: string,
     stickerIdOrName: string,
   ): Promise<{ ok: boolean; status: string; messageId?: string; detail: string }> {
+    const sess = this.sessions.get(sessionId);
+    if (sess) {
+      const acc = this.accounts.get(sess.accountId);
+      if (acc) {
+        const drv = this.drivers.get(sess.driverId || acc.driverId) ?? this.drivers.get(acc.driverId);
+        if (drv) {
+          const resolved = resolveSessionPreferences(acc, sess, drv.capabilities);
+          const style = resolved.emojiStyle.effectiveValue;
+          const freq = resolved.emojiFrequency.effectiveValue;
+          if (style === 'official-only' || style === 'off' || freq === 'off') {
+            const detail =
+              style === 'official-only'
+                ? '本会话已设置为「仅使用 QQ 官方小黄脸」，已拦截自定义表情包发送'
+                : '本会话已关闭表情发送（或频率为关闭），已拦截自定义表情包';
+            this.pushDiagnostic({
+              accountId: acc.accountId,
+              sessionId,
+              stage: 'delivery',
+              outcome: 'blocked',
+              reasonCode: 'STICKER_BLOCKED_BY_POLICY',
+              summary: detail,
+            });
+            return { ok: false, status: 'blocked', detail };
+          }
+          const cooldownSec = resolved.stickerCooldownSec.effectiveValue;
+          if (cooldownSec > 0) {
+            const lastTs = this.lastStickerSentAt.get(sessionId) ?? 0;
+            const elapsedMs = Date.now() - lastTs;
+            if (lastTs > 0 && elapsedMs < cooldownSec * 1000) {
+              const remainSec = Math.ceil((cooldownSec * 1000 - elapsedMs) / 1000);
+              const detail = `本会话自定义表情冷却中（还剩 ${remainSec} 秒，设置间隔 ${cooldownSec} 秒），请先发文字`;
+              this.pushDiagnostic({
+                accountId: acc.accountId,
+                sessionId,
+                stage: 'delivery',
+                outcome: 'blocked',
+                reasonCode: 'STICKER_COOLDOWN_BLOCKED',
+                summary: detail,
+              });
+              return { ok: false, status: 'blocked', detail };
+            }
+          }
+        }
+      }
+    }
+
     const target = stickerIdOrName.trim().toLowerCase();
     const found =
       this.stickers.find((s) => s.id.toLowerCase() === target) ||
@@ -1616,12 +1665,16 @@ export class DSSQQBridgeEngine {
       return { ok: false, status: 'failed', detail: `自定义表情「${found.name}」缺少本地图片文件` };
     }
 
-    return this.sendToolMediaToSession({
+    const res = await this.sendToolMediaToSession({
       sessionId,
       kind: 'image',
       filePath: found.filePath,
       isSticker: true,
     });
+    if (res.ok) {
+      this.lastStickerSentAt.set(sessionId, Date.now());
+    }
+    return res;
   }
 
   // ==================== 账号、一次性绑定码与多宿主切换 ====================
@@ -2719,6 +2772,11 @@ export class DSSQQBridgeEngine {
         imageGen: isOwner && resolved.imageGenEnabled.effectiveValue,
         videoGen: isOwner && resolved.videoGenEnabled.effectiveValue,
       },
+      emojiPolicy: {
+        style: resolved.emojiStyle.effectiveValue,
+        frequency: resolved.emojiFrequency.effectiveValue,
+        stickerCooldownSec: resolved.stickerCooldownSec.effectiveValue,
+      },
       soulId: acc.soulId ?? undefined,
       allowIntermediateSteps: resolved.multiStepReply.effectiveValue,
       onIntermediateStep: (transitionText) => {
@@ -3214,6 +3272,22 @@ export class DSSQQBridgeEngine {
       await new Promise((r) => setTimeout(r, retryWaitMs));
       adapter = this.liveAdapters.get(acc.accountId);
     }
+    // 强制按当前会话表情策略过滤 QQ 官方小黄脸标记（如仅自定义表情库 / 关闭表情）
+    let finalText = text;
+    const sessForFilter = this.sessions.get(sessionId);
+    if (sessForFilter) {
+      const drvForFilter = this.drivers.get(sessForFilter.driverId || acc.driverId) ?? this.drivers.get(acc.driverId);
+      if (drvForFilter) {
+        const resPrefs = resolveSessionPreferences(acc, sessForFilter, drvForFilter.capabilities);
+        const eStyle = resPrefs.emojiStyle.effectiveValue;
+        const eFreq = resPrefs.emojiFrequency.effectiveValue;
+        if (eStyle === 'custom-only' || eStyle === 'off' || eFreq === 'off') {
+          finalText = stripQQFaceTags(finalText);
+          if (!finalText) return;
+        }
+      }
+    }
+
     let receiptNote: string | undefined;
     let deliveryFailed = false;
     if (adapter && adapter.isConnected()) {
@@ -3221,7 +3295,7 @@ export class DSSQQBridgeEngine {
         accountId: acc.accountId,
         channelType,
         channelId,
-        text,
+        text: finalText,
         replyToEventId: opts?.replyToEventId,
         quoteMessageId: opts?.quoteMessageId,
         atUserId: opts?.atUserId,
@@ -3266,7 +3340,7 @@ export class DSSQQBridgeEngine {
       direction: 'out',
       senderId: acc.botSelfId,
       senderName: acc.botDisplayName,
-      text,
+      text: finalText,
       tag: deliveryFailed ? '已急停拦截' : tag,
       detail: receiptNote,
       mediaBadge,

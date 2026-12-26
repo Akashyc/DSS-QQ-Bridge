@@ -8,6 +8,7 @@ import type {
   HostTurnResult,
 } from '../types/protocol.js';
 import type { HostDriver } from './host-driver.js';
+import { formatEmojiPolicyHint } from '../adapters/qq-faces.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -274,6 +275,10 @@ export class DshHeadlessDriver implements HostDriver {
     const parts: string[] = [];
     if (isFirstTurn) {
       parts.push(`[系统上下文] ${this.buildContextHint(input.channelType, input.soulId ?? null)}`);
+    }
+    const emojiHint = formatEmojiPolicyHint(input.emojiPolicy);
+    if (emojiHint.fullRule) {
+      parts.push(`[表情策略] ${emojiHint.fullRule}`);
     }
     if (input.quotedMessage) {
       parts.push(`[引用消息] ${input.quotedMessage.senderName}：「${input.quotedMessage.text}」`);

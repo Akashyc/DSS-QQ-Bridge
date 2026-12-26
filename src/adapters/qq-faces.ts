@@ -231,3 +231,73 @@ export function parseTextWithQQFaces(text: string): OneBotSegment[] {
   }
   return segments;
 }
+
+/**
+ * 当单会话策略禁止使用 QQ 官方小黄脸（如「仅自定义表情库」或「关闭表情」）时，
+ * 剥离回复文本里的 `[表情:xxx]` / `[QQ表情:xxx]` / `[face:ID]` 标记。
+ */
+export function stripQQFaceTags(text: string): string {
+  return text
+    .replace(/\[(?:(?:QQ)?表情|face)\s*[:：]\s*[^\]\r\n]+?\]/gi, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .trim();
+}
+
+/** 将会话生效的表情策略格式化为给宿主的精简规则提示 */
+export function formatEmojiPolicyHint(policy?: {
+  style: 'both' | 'custom-only' | 'official-only' | 'off';
+  frequency: 'off' | 'rare' | 'normal' | 'frequent' | 'always';
+  stickerCooldownSec: number;
+}): { compactTag: string; fullRule: string } {
+  if (!policy) {
+    return {
+      compactTag: '',
+      fullRule: '',
+    };
+  }
+  const styleLabelMap = {
+    both: '官方+自定义',
+    'custom-only': '仅自定义表情库',
+    'official-only': '仅官方小黄脸',
+    off: '禁用表情',
+  };
+  const freqLabelMap = {
+    off: '关闭',
+    rare: '偶尔(~20%)',
+    normal: '适中(~50%)',
+    frequent: '高频(~80%)',
+    always: '每轮都带(100%)',
+  };
+
+  if (policy.style === 'off' || policy.frequency === 'off') {
+    return {
+      compactTag: '表情=关闭(纯文字)',
+      fullRule: '本会话关闭所有表情：请纯文字回复，不要写 [表情:xx]/[face:ID]，也不要调用 qq_send_sticker 发自定义表情包。',
+    };
+  }
+
+  const styleGuide =
+    policy.style === 'custom-only'
+      ? '本会话【仅允许自定义表情库】：聊天配表情请调用 qq_search_stickers + qq_send_sticker，严禁写 [表情:xx] 或 [face:ID] 官方小黄脸。'
+      : policy.style === 'official-only'
+        ? '本会话【仅允许 QQ 官方小黄脸】：可在文字里写 [表情:狗头]/[表情:微笑]/[表情:捂脸] 等系统表情，严禁调用 qq_send_sticker 发自定义表情包。'
+        : '本会话允许【QQ 官方小黄脸（[表情:xx]）+ 自定义表情库（qq_search_stickers + qq_send_sticker）】自由搭配。';
+
+  const freqGuideMap = {
+    rare: '频率=偶尔（约 20%，克制点缀，每隔 4~5 轮才用一次）',
+    normal: '频率=适中（约 50%，情绪到位时自然配一个）',
+    frequent: '频率=高频（约 80%，聊天活泼，大多数回复顺手配一个贴合表情）',
+    always: '频率=每轮都带（100%，每轮回复都尽量配一个贴合语气的表情）',
+  } as const;
+
+  const cooldownGuide =
+    policy.stickerCooldownSec > 0 && policy.style !== 'official-only'
+      ? `；自定义表情冷却=${policy.stickerCooldownSec}秒`
+      : '';
+
+  return {
+    compactTag: `表情=${styleLabelMap[policy.style]}/${freqLabelMap[policy.frequency]}`,
+    fullRule: `${styleGuide}${freqGuideMap[policy.frequency]}${cooldownGuide}。`,
+  };
+}

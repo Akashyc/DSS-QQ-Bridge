@@ -6,6 +6,7 @@ import type {
   HostTurnResult,
 } from '../types/protocol.js';
 import type { HostDriver, HostRemoteSessionSummary, HostRemoteWorkspaceSummary } from './host-driver.js';
+import { formatEmojiPolicyHint } from '../adapters/qq-faces.js';
 
 export interface DshConnectorDriverOptions {
   /** DSH Desktop 内置接入插件地址，默认 http://127.0.0.1:3790（绝不自动连接） */
@@ -41,6 +42,7 @@ export class DshConnectorDriver implements HostDriver {
   private readonly boundSessions = new Map<string, string>();
   private readonly activeTurnSession = new Map<string, string>();
   private readonly faceHintSent = new Set<string>();
+  private readonly lastEmojiPolicySent = new Map<string, string>();
 
   constructor(options: DshConnectorDriverOptions = {}) {
     this.endpointUrl = (options.endpointUrl || 'http://127.0.0.1:3790').replace(/\/+$/, '');
@@ -214,14 +216,21 @@ export class DshConnectorDriver implements HostDriver {
 
       const lines: string[] = [];
       const currentSessionId = `${input.channelType}:${input.channelId}`;
+      const emojiHint = formatEmojiPolicyHint(input.emojiPolicy);
       if (!this.faceHintSent.has(hostSessionId)) {
         this.faceHintSent.add(hostSessionId);
-        lines.push('[QQ桥提示] ① 回复中可直接写 [表情:狗头]/[表情:微笑]/[表情:捂脸]/[face:ID] 发送 QQ 系统小黄脸；② 自定义表情包完全由你自主经营，无需等用户提醒：看到对方发来有趣/贴合你人设的表情图片可直接调 qq_collect_sticker 收藏（自动去重），也可主动调 qq_discover_stickers 从机器人 QQ 收藏夹或本机表情包目录挑选入库，聊天合适时随时用 qq_search_stickers + qq_send_sticker 斗图；③ 发语音/图/视频/戳一戳/贴表情请调用对应 QQ MCP 工具并传入下方 sessionId；生成了本机 WAV 语音或成品图后请直接调 qq_send_voice / qq_send_image 发到 QQ，严禁把本机磁盘绝对路径贴进 QQ 群聊正文。');
+        lines.push('[QQ桥提示] ① 表情使用须遵守下方当前会话的「表情策略」；② 自定义表情包完全由你自主经营，无需等用户提醒：看到对方发来有趣/贴合你人设的表情图片可直接调 qq_collect_sticker 收藏（自动去重），也可主动调 qq_discover_stickers 从机器人 QQ 收藏夹或本机表情包目录挑选入库；③ 发语音/图/视频/戳一戳/贴表情请调用对应 QQ MCP 工具并传入下方 sessionId；生成了本机 WAV 语音或成品图后请直接调 qq_send_voice / qq_send_image 发到 QQ，严禁把本机磁盘绝对路径贴进 QQ 群聊正文。');
       }
+      const policyCacheKey = `${hostSessionId}::${currentSessionId}`;
+      if (emojiHint.fullRule && this.lastEmojiPolicySent.get(policyCacheKey) !== emojiHint.fullRule) {
+        this.lastEmojiPolicySent.set(policyCacheKey, emojiHint.fullRule);
+        lines.push(`[当前会话表情策略] ${emojiHint.fullRule}`);
+      }
+      const compactEmojiSuffix = emojiHint.compactTag ? ` ${emojiHint.compactTag}` : '';
       const channelTag =
         input.channelType === 'group'
-          ? `[QQ群 ${input.channelName}(${input.channelId}) sessionId=${currentSessionId}]`
-          : `[QQ私聊 sessionId=${currentSessionId}]`;
+          ? `[QQ群 ${input.channelName}(${input.channelId}) sessionId=${currentSessionId}${compactEmojiSuffix}]`
+          : `[QQ私聊 sessionId=${currentSessionId}${compactEmojiSuffix}]`;
       // 本人发言绝不传 QQ 网名误导 Agent：若配置了本人称呼则直接用该称呼，否则提示 Agent 沿用平时对本人的称呼
       const speakerLabel = input.isOwner
         ? input.ownerDisplayName

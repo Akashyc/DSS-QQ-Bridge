@@ -10,6 +10,8 @@ export type GroupParticipationMode = 'silent' | 'mention' | 'continuous' | 'natu
 export type WaitMode = 'adaptive' | 'fixed' | 'immediate';
 export type VoiceReplyPolicy = 'off' | 'explicit' | 'short-auto';
 export type ImageReplyPolicy = 'off' | 'explicit' | 'auto';
+export type EmojiStylePolicy = 'both' | 'custom-only' | 'official-only' | 'off';
+export type EmojiFrequencyPolicy = 'off' | 'rare' | 'normal' | 'frequent' | 'always';
 export type LongTextPolicy = 'single' | 'segmented';
 export type PermissionAudience = 'owner-only' | 'selected' | 'allowed-members';
 export type TemplateId =
@@ -84,6 +86,12 @@ export interface HostTurnInput {
     imageGen: boolean;
     videoGen: boolean;
   };
+  /** 当前会话生效的表情类型与频率策略（传给宿主按会话动态生效） */
+  emojiPolicy?: {
+    style: EmojiStylePolicy;
+    frequency: EmojiFrequencyPolicy;
+    stickerCooldownSec: number;
+  };
   soulId?: string;
   allowIntermediateSteps: boolean;
   onIntermediateStep?: (transitionText: string) => void;
@@ -145,6 +153,12 @@ export interface SessionPreferences {
   quoteOriginal: boolean;
   atSender: boolean;
   longText: LongTextPolicy;
+  /** 允许使用的表情类型：全部 / 仅自定义表情库 / 仅 QQ 官方小黄脸 / 关闭 */
+  emojiStyle: EmojiStylePolicy;
+  /** 发送表情频率档位：关闭 / 偶尔 / 适中 / 高频 / 每轮都带 */
+  emojiFrequency: EmojiFrequencyPolicy;
+  /** 自定义表情包最短冷却间隔秒数（0 表示不限冷却，用于防止连续斗图刷屏） */
+  stickerCooldownSec: number;
   voiceReply: VoiceReplyPolicy;
   voiceShortMaxChars: number;
   imageReply: ImageReplyPolicy;

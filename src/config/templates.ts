@@ -36,6 +36,9 @@ export const DEFAULT_PRIVATE_PREFERENCES: SessionPreferences = {
   quoteOriginal: false,
   atSender: false,
   longText: 'single',
+  emojiStyle: 'both',
+  emojiFrequency: 'normal',
+  stickerCooldownSec: 0,
   voiceReply: 'off',
   voiceShortMaxChars: 45,
   imageReply: 'off',
@@ -75,6 +78,8 @@ export const SESSION_TEMPLATES: Record<TemplateId, SessionTemplateDefinition> = 
     applicableTo: ['private'],
     values: {
       participationMode: 'continuous',
+      emojiStyle: 'both',
+      emojiFrequency: 'frequent',
       voiceReply: 'short-auto',
       imageReply: 'auto',
       webSearchEnabled: true,
@@ -119,6 +124,8 @@ export const SESSION_TEMPLATES: Record<TemplateId, SessionTemplateDefinition> = 
     applicableTo: ['private', 'group'],
     values: {
       participationMode: 'mention',
+      emojiStyle: 'official-only',
+      emojiFrequency: 'rare',
       voiceReply: 'off',
       imageReply: 'off',
       webSearchEnabled: true,
@@ -133,6 +140,8 @@ export const SESSION_TEMPLATES: Record<TemplateId, SessionTemplateDefinition> = 
     applicableTo: ['private', 'group'],
     values: {
       participationMode: 'silent',
+      emojiStyle: 'off',
+      emojiFrequency: 'off',
       voiceReply: 'off',
       imageReply: 'off',
       webSearchEnabled: false,
