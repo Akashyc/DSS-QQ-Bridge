@@ -1,10 +1,10 @@
 # DSS-QQ-Bridge
 
-基于 [DSS-QQ-Bridge 架构设计](../DSS-Soul-Docs/02-业务模块/07-QQ桥接/架构设计.md) 构建的独立 QQ 桥接工程。
+本仓提供 [07 QQ桥接](../DSS-Soul-Docs/02-业务模块/07-QQ桥接/架构设计.md)的独立原型。按 [Nexus 整合设计](../DSS-Soul-Docs/01-主系统/系统架构.md#07-至-09-如何协作)，账号、会话和投递管理界面将在探索鲸影终端内重做。整合版[沿用已接入的宿主配置](../DSS-Soul-Docs/01-主系统/操作终端/双宿主操作终端.md#每套宿主配置只接一次-nexus)，启用模块即提供 QQ 工具和会话适配。下文的独立控制台、DSH 插件安装和 MCP 配置仅用于当前原型。
 
 **设计原则：一切以宿主里的 Agent 为中心。**
 - 桥内**不选模型、不碰模型 API Key、不直连语音室或艺术工坊**，也不自动连接外部服务。
-- 桥负责把 QQ 消息（含多模态原图、引用原图、语音转写、合并转发、系统表情）送进宿主真实工作区与会话，保护本人权限与群隔离，并向 Agent 提供标准 **10 个 QQ stdio MCP 工具**。
+- 桥负责把 QQ 消息（含多模态原图、引用原图、语音转写、合并转发、系统表情）送进宿主真实工作区与会话，保护本人权限与群隔离，并向 Agent 提供标准 [11 个 QQ stdio MCP 工具](src/mcp/qq-mcp-server.ts)。
 
 ## 核心能力
 
@@ -15,7 +15,7 @@
    - **DSH Desktop 会话接入器**（`dsh-connector/` `v0.2.4` + `src/drivers/dsh-connector-driver.ts`）：直接拉取 DSH Desktop 真实工作区与真实会话名称、SSE 流式多步骤实时先发过渡句（`/turn-stream`）、原生多模态图片直喂、原生回合中断（`/cancel`）。
    - **Codex App Server 驱动**（`src/drivers/codex-app-server-driver.ts`）与 **DSH CLI 备用驱动**（`src/drivers/dsh-headless-driver.ts`）。
 3. **Agent 专属 QQ MCP 工具集（`src/mcp/qq-mcp-server.ts`）**
-   - `qq_list_open_sessions`、`qq_send_voice`、`qq_send_image`、`qq_send_video`、`qq_send_poke`、`qq_react_emoji`、`qq_collect_sticker`、`qq_search_stickers`、`qq_send_sticker`、`qq_manage_sticker`。
+   - `qq_list_open_sessions`、`qq_send_voice`、`qq_send_image`、`qq_send_video`、`qq_send_poke`、`qq_react_emoji`、`qq_collect_sticker`、`qq_discover_stickers`、`qq_search_stickers`、`qq_send_sticker`、`qq_manage_sticker`。
 4. **群聊稳定性与数据安全**
    - 同会话严格串行队列（防同群并发串台）、本人称呼隔离（绝不把 QQ 网名当名字误导 Agent）、仅本人生效斜杠命令（`/new`、`/status`、`/bind`、`/stop`、`/close`、`/isbot`、`/notbot`、`/help`）。
    - 凭据独立存于本地 `data/credentials.local.json`，24 小时去重与回执存于 `data/dedupe-receipts.json`（均已在 `.gitignore` 中排除）。

@@ -2541,10 +2541,11 @@ export class DSSQQBridgeEngine {
     const resolved = resolveSessionPreferences(acc, sess, driver.capabilities);
 
     // 5b. 将开放群聊里的公开消息（含语音转写与图片描述）收入本群近期短期上下文，避免 Agent 听不到刚才群友的话或语音
-    if (event.channelType === 'group') {
+    // 严格过滤机器人/Agent 自己发出的消息，避免在上下文里复读「你(刚才说)」
+    if (event.channelType === 'group' && event.senderId !== acc.botSelfId) {
       const ctxText = [event.text, event.mediaDescription].filter(Boolean).join(' ').trim();
       if (ctxText) {
-        const who = isOwner && acc.ownerDisplayName?.trim() ? acc.ownerDisplayName.trim() : event.senderName;
+        const who = isOwner ? acc.ownerDisplayName?.trim() || '用户本人' : event.senderName;
         this.recordGroupContext(sessionId, {
           eventId: event.eventId,
           senderName: who,
@@ -2895,12 +2896,12 @@ export class DSSQQBridgeEngine {
     let intermediateChain = Promise.resolve();
     const turnExtractedMedia: Array<{ kind: 'voice' | 'image'; localPath: string }> = [];
 
-    // 整理本群近期公开上下文（排除本轮正在处理的这几条，保留最近 8 条供 Agent 了解前情）
+    // 整理本群近期公开上下文（排除本轮正在处理的这几条，且严格过滤 Agent/机器人自己说过的话，最多保留最近 8 条）
     const currentEventIds = new Set(events.map((e) => e.eventId));
     const recentContext =
       sess.channelType === 'group'
         ? (this.recentGroupContext.get(sess.sessionId) ?? [])
-            .filter((item) => !item.eventId || !currentEventIds.has(item.eventId))
+            .filter((item) => !item.isBot && (!item.eventId || !currentEventIds.has(item.eventId)))
             .slice(-8)
             .map(({ senderName, text, timestamp, isBot }) => ({ senderName, text, timestamp, isBot }))
         : undefined;
@@ -3117,14 +3118,6 @@ export class DSSQQBridgeEngine {
           reasonCode: 'VOICE_DUPLICATE_TEXT_SUPPRESSED',
           summary: `本轮已发送 QQ 语音条，按「${voiceTextPolicy}」策略跳过重复短句文案`,
         });
-        if (sess.channelType === 'group') {
-          this.recordGroupContext(sess.sessionId, {
-            senderName: acc.botDisplayName || '你',
-            text: `[语音回复] ${parsedReply.cleanedText.slice(0, 120)}`,
-            timestamp: Date.now(),
-            isBot: true,
-          });
-        }
       } else {
         let segments: string[];
         if (useLightAmbientStyle && parsedReply.cleanedText.length <= 160 && !/```|https?:\/\//i.test(parsedReply.cleanedText)) {
@@ -3439,6 +3432,7 @@ export class DSSQQBridgeEngine {
     sessionId: string,
     entry: { eventId?: string; senderName: string; text: string; timestamp: number; isBot?: boolean },
   ): void {
+    if (entry.isBot) return;
     const now = Date.now();
     const ttlMs = 10 * 60_000;
     const list = (this.recentGroupContext.get(sessionId) ?? []).filter((m) => now - m.timestamp <= ttlMs);
@@ -3671,15 +3665,6 @@ export class DSSQQBridgeEngine {
         outcome: 'failed',
         reasonCode: 'QQ_ADAPTER_OFFLINE',
         summary: receiptNote,
-      });
-    }
-
-    if (channelType === 'group' && !deliveryFailed && finalText.trim()) {
-      this.recordGroupContext(sessionId, {
-        senderName: acc.botDisplayName || '你',
-        text: finalText.slice(0, 160),
-        timestamp: Date.now(),
-        isBot: true,
       });
     }
 

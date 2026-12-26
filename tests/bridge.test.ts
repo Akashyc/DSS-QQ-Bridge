@@ -2278,6 +2278,9 @@ test('自然参与 6 项拟人增强：互@避让、静音防抖合并小波、�
     });
     await new Promise((r) => setTimeout(r, 200));
     assert.equal(hostCalls, 2);
+    // 近期群聊上下文严格过滤 Agent 自己说过的话（不重复喂「你(刚才说)」）
+    assert.equal(receivedPrompts[1].includes('你(刚才说)'), false);
+    assert.equal(receivedPrompts[1].includes('哈哈我也觉得挺好玩的'), false);
 
     await engine.disconnectAccountAdapter(acc.accountId);
   } finally {
