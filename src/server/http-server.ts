@@ -277,6 +277,19 @@ export function createBridgeHttpServer(engine: DSSQQBridgeEngine) {
         return sendJson(res, 200, { ...resImp, state: engine.getSnapshot() });
       }
 
+      if (method === 'POST' && pathname === '/api/stickers/batch-manage') {
+        const body = await readJsonBody<{ action: 'delete' | 'emotion'; ids: string[]; emotion?: string }>(req);
+        let affected = 0;
+        for (const id of body.ids || []) {
+          if (body.action === 'delete') {
+            if (engine.deleteSticker(id)) affected++;
+          } else if (body.action === 'emotion' && body.emotion?.trim()) {
+            if (engine.updateSticker(id, { emotion: body.emotion.trim() })) affected++;
+          }
+        }
+        return sendJson(res, 200, { ok: true, affected, state: engine.getSnapshot() });
+      }
+
       if (method === 'POST' && pathname === '/api/account/disconnect') {
         const body = await readJsonBody<{ accountId?: string }>(req);
         if (!body.accountId) return sendJson(res, 400, { ok: false });

@@ -1264,7 +1264,7 @@ export class DSSQQBridgeEngine {
 
     const allowedExt = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
     const maxBytes = 16 * 1024 * 1024;
-    const maxFiles = 200;
+    const maxFiles = 1000;
     const collected: Array<{ fullPath: string; subfolder: string }> = [];
 
     const scan = (dir: string, depth: number, subName: string) => {

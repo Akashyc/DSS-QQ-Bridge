@@ -390,20 +390,59 @@
     details.fold[open] summary::after { transform: rotate(90deg); }
     details.fold .fold-body { padding: 12px 14px 14px; border-top: 1px solid var(--border); }
 
-    /* ==================== 表情包卡片网格 ==================== */
+    /* ==================== 表情包全宽方格画廊（绝不裁切 + 悬浮快捷操作） ==================== */
     .sticker-grid {
-      display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 12px;
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(146px, 1fr)); gap: 12px;
     }
     .sticker-card {
-      border: 1px solid var(--border); border-radius: var(--radius-md);
-      background: var(--bg-subtle); padding: 10px; display: flex; flex-direction: column; gap: 8px;
+      position: relative; border: 1px solid var(--border); border-radius: 12px;
+      background: var(--bg-subtle); padding: 8px; display: flex; flex-direction: column; gap: 7px;
+      transition: border-color .14s, transform .14s, box-shadow .14s;
+    }
+    .sticker-card:hover {
+      border-color: var(--accent-border); transform: translateY(-1px); box-shadow: var(--shadow-xs);
+    }
+    .sticker-card.picked {
+      border-color: var(--accent); background: var(--accent-soft);
     }
     .sticker-thumb {
-      width: 100%; height: 104px; border-radius: 8px; background: var(--bg-card);
-      border: 1px solid var(--border); display: grid; place-items: center; overflow: hidden;
-      font-size: 32px;
+      position: relative; width: 100%; aspect-ratio: 1 / 1; border-radius: 9px;
+      background: var(--bg-card); border: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: center;
+      padding: 8px; overflow: hidden; font-size: 32px;
     }
-    .sticker-thumb img { width: 100%; height: 100%; object-fit: contain; }
+    .sticker-thumb img {
+      max-width: 100%; max-height: 100%; width: auto; height: auto;
+      object-fit: contain; display: block;
+    }
+    .sticker-actions {
+      position: absolute; top: 6px; right: 6px; display: flex; gap: 4px;
+      opacity: 0; transition: opacity .14s; z-index: 2;
+    }
+    .sticker-card:hover .sticker-actions { opacity: 1; }
+    .sticker-act-btn {
+      border: 1px solid var(--border-strong); background: var(--bg-card); color: var(--text);
+      border-radius: 6px; padding: 3px 6px; font-size: 11px; cursor: pointer;
+      box-shadow: var(--shadow-xs); line-height: 1.2;
+    }
+    .sticker-act-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .sticker-act-btn.del:hover { border-color: var(--danger); color: var(--danger); }
+    .sticker-check {
+      position: absolute; top: 7px; left: 7px; z-index: 3; width: 16px; height: 16px; cursor: pointer;
+    }
+    .sticker-meta { min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 0 2px; }
+    .sticker-name {
+      font-size: 12.5px; font-weight: 600; color: var(--text);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .sticker-sub {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      font-size: 11px; color: var(--muted);
+    }
+    .pager-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      padding-top: 12px; border-top: 1px solid var(--border); margin-top: 4px;
+    }
 
     /* ==================== 实时消息流 & 运行记录 ==================== */
     .stream-container {
@@ -902,122 +941,171 @@
         </div>
       </section>
 
-      <!-- ==================== 4. QQ 工具与表情（统一 DSS 艺术工坊 / 语音室 MCP 格式） ==================== -->
+      <!-- ==================== 4. QQ 工具与表情（3 子标签全宽清爽布局） ==================== -->
       <section class="tab-pane" id="tab-tools">
         <div class="col" style="gap:16px;">
-          <!-- 统一风格 MCP 连接配置卡片 -->
-          <div class="card col" style="gap:14px;">
+          <div class="row" style="justify-content:space-between;">
+            <div class="seg-tabs">
+              <div class="seg-tab active" data-tooltab="stickers" onclick="switchToolTab('stickers')">🖼️ 自定义表情包库 <span class="badge" id="tool-sticker-count" style="margin-left:4px;">0</span></div>
+              <div class="seg-tab" data-tooltab="mcp" onclick="switchToolTab('mcp')">🧰 Agent MCP 连接（11 个工具）</div>
+              <div class="seg-tab" data-tooltab="asr" onclick="switchToolTab('asr')">🎤 语音入站转写（ASR 兜底）</div>
+            </div>
+          </div>
+
+          <!-- 子页 1：全宽分页自定义 QQ 表情包画廊 -->
+          <div id="tool-pane-stickers" class="card col" style="gap:14px;">
             <div class="row" style="justify-content:space-between;align-items:flex-start;">
               <div>
-                <div class="card-title" style="font-size:16px;">Agent 连接 · MCP (Model Context Protocol)</div>
-                <div class="muted" style="margin-top:4px;">让 DeepSeek Harness、Codex、Antigravity 或 Cursor 等宿主直接调用本机 QQ 桥接工具（桥不碰模型与语音室/艺术工坊，一切由 Agent 自主调度）。</div>
+                <div class="card-title" style="font-size:16px;">🖼️ 自定义 QQ 表情包库</div>
+                <div class="muted" style="margin-top:3px;"><strong>100% 本机离线、自动按内容去重</strong>：支持多选本机图片或选整个文件夹批量导入；聊天中 Agent 看到喜欢的 QQ 表情也会自主判断收藏。</div>
               </div>
-              <span class="badge ok" id="mcp-service-pill">本机服务在线 · http://127.0.0.1:3789</span>
+              <div class="row" style="gap:8px;">
+                <button class="btn primary sm" onclick="document.getElementById('stk-files-picker').click()">📤 批量选图</button>
+                <button class="btn sm" onclick="document.getElementById('stk-dir-picker').click()">📂 选文件夹导入</button>
+                <button class="btn sm" id="btn-stk-batch" onclick="toggleStickerBatchMode()">☑ 批量管理</button>
+              </div>
             </div>
+            <input type="file" id="stk-files-picker" accept="image/png,image/jpeg,image/gif,image/webp" multiple style="display:none;" onchange="handleLocalStickerUpload(this.files, false)" />
+            <input type="file" id="stk-dir-picker" accept="image/png,image/jpeg,image/gif,image/webp" webkitdirectory multiple style="display:none;" onchange="handleLocalStickerUpload(this.files, true)" />
 
+            <div id="stk-import-msg" class="subpanel muted" style="display:none;padding:10px 14px;"></div>
+
+            <!-- 筛选、搜索、每页条数工具栏 -->
             <div class="row" style="justify-content:space-between;">
-              <strong style="font-size:13px;color:var(--text-2);">选择宿主配置格式</strong>
+              <div class="row" style="flex:1;min-width:260px;">
+                <input type="text" id="stk-search" placeholder="🔍 搜索表情名、标签或情绪..." style="flex:1;max-width:340px;" oninput="STK_PAGE=1;renderStickerGallery()" />
+                <select id="stk-emotion-filter" onchange="STK_PAGE=1;renderStickerGallery()">
+                  <option value="">全部情绪分类</option>
+                </select>
+                <span class="muted" id="stk-filter-summary"></span>
+              </div>
               <div class="row">
-                <div class="seg-tabs">
-                  <div class="seg-tab active" id="mcp-fmt-json" onclick="switchMcpFormat('json')">通用 MCP JSON</div>
-                  <div class="seg-tab" id="mcp-fmt-codex" onclick="switchMcpFormat('codex')">Codex CLI 单次命令</div>
-                </div>
-                <button class="btn primary sm" id="btn-copy-mcp" onclick="copyMcpConfig()">📋 一键复制配置</button>
+                <span class="muted">每页显示：</span>
+                <select id="stk-page-size" onchange="STK_PAGE_SIZE=Number(this.value);STK_PAGE=1;renderStickerGallery()">
+                  <option value="24" selected>24 张</option>
+                  <option value="48">48 张</option>
+                  <option value="96">96 张</option>
+                </select>
               </div>
             </div>
 
-            <pre class="mcp-code-box notranslate" translate="no" id="mcp-code-display">加载中...</pre>
+            <!-- 批量管理条（仅开启批量管理时显示） -->
+            <div id="stk-batch-bar" class="subpanel row" style="display:none;justify-content:space-between;padding:10px 14px;">
+              <div class="row">
+                <strong id="stk-batch-count" style="font-size:13px;">已选 0 张</strong>
+                <button class="btn xs" onclick="selectCurrentPageStickers()">全选本页</button>
+                <button class="btn xs ghost" onclick="STK_SELECTED.clear();renderStickerGallery()">清空选择</button>
+              </div>
+              <div class="row">
+                <button class="btn xs" onclick="batchRetagStickers()">🏷️ 批量改情绪标签</button>
+                <button class="btn xs danger" onclick="batchDeleteStickers()">🗑️ 批量删除所选</button>
+              </div>
+            </div>
 
-            <div class="muted" id="mcp-entry-hint">桥接入口：加载中...（在 DeepSeek Harness 等宿主中添加此配置，已有其他服务时仅合并 <code>dss_qq_bridge</code>；请保持本机 QQ 桥服务运行）。</div>
+            <!-- 全宽方格画廊（每行自动 6~8 张，完整展示绝不裁切） -->
+            <div id="stickers-list" class="sticker-grid"></div>
+
+            <!-- 分页控制条 -->
+            <div id="stk-pager" class="pager-bar"></div>
+
+            <details class="fold" style="margin-top:4px;">
+              <summary>📁 按本机目录路径批量扫描导入 & 供 Agent 随时挑图（附教程）</summary>
+              <div class="fold-body col">
+                <div class="subpanel stack-sm" style="gap:6px;font-size:12.5px;">
+                  <strong>📖 3 种最省心的表情包导入方式</strong>
+                  <div class="muted" style="line-height:1.7;">
+                    <strong>方式 ① 点右上角「📤 批量选图」：</strong> 按住 <code>Ctrl</code> / <code>Shift</code> 一次选中多张 PNG/JPG/GIF/WebP 表情图，自动按文件名入库并去重；<br />
+                    <strong>方式 ② 点右上角「📂 选文件夹导入」：</strong> 直接选中电脑上的表情包文件夹（如果下面按情绪建了子文件夹，如 <code>开心/</code>、<code>委屈/</code>，会自动把子文件夹名当情绪标签！）；<br />
+                    <strong>方式 ③ 填下方本机绝对路径并扫描：</strong> 适合几百张的大图库，记住目录后 Agent 也能通过 <code>qq_discover_stickers</code> 随时去目录里自己挑新图。
+                  </div>
+                </div>
+                <div class="row">
+                  <input type="text" id="stk-folder-path" class="notranslate" translate="no" placeholder="输入本机表情包文件夹路径（例如 C:\Users\你的用户名\Pictures\表情包）" style="flex:1;" />
+                </div>
+                <div class="row">
+                  <input type="text" id="stk-default-emotion" placeholder="可选：统一情绪标签（留空则自动用子文件夹名）" style="flex:1;" />
+                  <label class="row-nowrap muted" style="cursor:pointer;"><input type="checkbox" id="stk-recursive" checked /> 扫描子文件夹</label>
+                </div>
+                <div class="row">
+                  <button class="btn primary sm" onclick="importStickerFolder()">📂 扫描导入并记住目录</button>
+                  <span id="stk-folder-msg" class="muted"></span>
+                </div>
+              </div>
+            </details>
           </div>
 
-          <!-- 已开放给 Agent 的 MCP 工具清单 -->
-          <div class="card col">
-            <div>
-              <div class="card-title">已开放给 Agent 的 MCP 工具清单（11 个工具）</div>
-              <div class="muted" style="margin-top:3px;">全部工具均受全局急停与会话开放边界保护，未开放的群无法通过工具外发。</div>
+          <!-- 子页 2：统一 DSS 风格 Agent MCP 连接配置 -->
+          <div id="tool-pane-mcp" class="col" style="display:none;gap:16px;">
+            <div class="card col" style="gap:14px;">
+              <div class="row" style="justify-content:space-between;align-items:flex-start;">
+                <div>
+                  <div class="card-title" style="font-size:16px;">Agent 连接 · MCP (Model Context Protocol)</div>
+                  <div class="muted" style="margin-top:4px;">让 DeepSeek Harness、Codex、Antigravity 或 Cursor 等宿主直接调用本机 QQ 桥接工具（桥不碰模型与语音室/艺术工坊，一切由 Agent 自主调度）。</div>
+                </div>
+                <span class="badge ok" id="mcp-service-pill">本机服务在线 · http://127.0.0.1:3789</span>
+              </div>
+
+              <div class="row" style="justify-content:space-between;">
+                <strong style="font-size:13px;color:var(--text-2);">选择宿主配置格式</strong>
+                <div class="row">
+                  <div class="seg-tabs">
+                    <div class="seg-tab active" id="mcp-fmt-json" onclick="switchMcpFormat('json')">通用 MCP JSON</div>
+                    <div class="seg-tab" id="mcp-fmt-codex" onclick="switchMcpFormat('codex')">Codex CLI 单次命令</div>
+                  </div>
+                  <button class="btn primary sm" id="btn-copy-mcp" onclick="copyMcpConfig()">📋 一键复制配置</button>
+                </div>
+              </div>
+
+              <pre class="mcp-code-box notranslate" translate="no" id="mcp-code-display">加载中...</pre>
+
+              <div class="muted" id="mcp-entry-hint">桥接入口：加载中...（在 DeepSeek Harness 等宿主中添加此配置，已有其他服务时仅合并 <code>dss_qq_bridge</code>；请保持本机 QQ 桥服务运行）。</div>
             </div>
-            <div class="mcp-tool-grid" id="mcp-tool-grid"></div>
+
+            <div class="card col">
+              <div>
+                <div class="card-title">已开放给 Agent 的 MCP 工具清单（11 个工具）</div>
+                <div class="muted" style="margin-top:3px;">全部工具均受全局急停与会话开放边界保护，未开放的群无法通过工具外发。</div>
+              </div>
+              <div class="mcp-tool-grid" id="mcp-tool-grid"></div>
+            </div>
           </div>
 
-          <div class="grid-2">
-            <div class="card col">
-              <div class="card-hd" style="margin-bottom:0;">
-                <div class="card-title">🖼️ 自定义 QQ 表情包库</div>
-                <div class="row" style="gap:6px;">
-                  <button class="btn primary sm" onclick="document.getElementById('stk-files-picker').click()">📤 批量选图</button>
-                  <button class="btn sm" onclick="document.getElementById('stk-dir-picker').click()">📂 选文件夹导入</button>
-                </div>
-              </div>
-              <input type="file" id="stk-files-picker" accept="image/png,image/jpeg,image/gif,image/webp" multiple style="display:none;" onchange="handleLocalStickerUpload(this.files, false)" />
-              <input type="file" id="stk-dir-picker" accept="image/png,image/jpeg,image/gif,image/webp" webkitdirectory multiple style="display:none;" onchange="handleLocalStickerUpload(this.files, true)" />
+          <!-- 子页 3：QQ 语音入站转写（ASR 兜底） -->
+          <div id="tool-pane-asr" class="card col" style="display:none;max-width:860px;">
+            <div class="card-hd" style="margin-bottom:0;">
+              <div class="card-title">🎤 QQ 语音入站转写（ASR）兜底</div>
+              <span class="badge">可选</span>
+            </div>
+            <div class="muted">仅用于把<strong>别人发到 QQ 的语音条</strong>转成文字喂给 Agent（不负责语音合成）。如果你用的 NapCat 发语音已经能正常转出文字，<strong>这里完全不用开</strong>；仅在日志提示「未获取到转写」时按下面步骤开启即可。</div>
 
-              <div class="muted"><strong>完全本地离线、无需第三方网站</strong>：支持直接多选本机图片/动图或选整个文件夹一键批量导入（自动按文件内容去重）；聊天中 Agent 看到喜欢的 QQ 表情也会自主判断收藏。</div>
-              <div id="stk-import-msg" class="muted" style="display:none;"></div>
-              <div id="stickers-list" class="sticker-grid"></div>
-
-              <details class="fold" style="margin-top:4px;">
-                <summary>📁 按本机目录路径批量导入 & 供 Agent 随时挑图（附教程）</summary>
-                <div class="fold-body col">
-                  <div class="subpanel stack-sm" style="gap:6px;font-size:12.5px;">
-                    <strong>📖 3 种最省心的表情包导入方式</strong>
-                    <div class="muted" style="line-height:1.7;">
-                      <strong>方式 ① 直接点右上角「📤 批量选图」：</strong> 在弹出的文件框里按住 <code>Ctrl</code> / <code>Shift</code> 一次选中多张 PNG/JPG/GIF/WebP 表情图片，自动按文件名入库并去重；<br />
-                      <strong>方式 ② 点右上角「📂 选文件夹导入」：</strong> 直接选中电脑里的表情包文件夹（如果下面按情绪建了子文件夹，例如 <code>开心/</code>、<code>委屈/</code>，会自动把子文件夹名当情绪标签！）；<br />
-                      <strong>方式 ③ 填写下方本机绝对路径并扫描：</strong> 适合超大表情目录或想让 Agent 通过 <code>qq_discover_stickers</code> 随时按文件名去目录里自己挑新图。
-                    </div>
-                  </div>
-                  <div class="row">
-                    <input type="text" id="stk-folder-path" class="notranslate" translate="no" placeholder="输入本机表情包文件夹路径（例如 C:\Users\你的用户名\Pictures\表情包）" style="flex:1;" />
-                  </div>
-                  <div class="row">
-                    <input type="text" id="stk-default-emotion" placeholder="可选：统一情绪标签（留空则自动用子文件夹名）" style="flex:1;" />
-                    <label class="row-nowrap muted" style="cursor:pointer;"><input type="checkbox" id="stk-recursive" checked /> 扫描子文件夹</label>
-                  </div>
-                  <div class="row">
-                    <button class="btn primary sm" onclick="importStickerFolder()">📂 扫描导入并记住目录</button>
-                    <span id="stk-folder-msg" class="muted"></span>
-                  </div>
-                </div>
-              </details>
+            <div class="row" style="gap:6px;">
+              <span class="muted" style="font-size:12px;">一键填预设：</span>
+              <button class="btn xs" onclick="applyAsrPreset('siliconflow')">🇨🇳 硅基流动（免费 SenseVoice）</button>
+              <button class="btn xs" onclick="applyAsrPreset('openai')">🌍 OpenAI Whisper</button>
+              <button class="btn xs" onclick="applyAsrPreset('local')">💻 本机 Whisper</button>
             </div>
 
-            <div class="card col">
-              <div class="card-hd" style="margin-bottom:0;">
-                <div class="card-title">🎤 QQ 语音入站转写（ASR）兜底</div>
-                <span class="badge">可选</span>
-              </div>
-              <div class="muted">仅用于把<strong>别人发到 QQ 的语音条</strong>转成文字喂给 Agent（不负责语音合成）。如果你用的 NapCat 发语音已经能正常转出文字，<strong>这里完全不用开</strong>；仅在日志提示「未获取到转写」时按下面步骤开启即可。</div>
-
-              <div class="row" style="gap:6px;">
-                <span class="muted" style="font-size:12px;">一键填预设：</span>
-                <button class="btn xs" onclick="applyAsrPreset('siliconflow')">🇨🇳 硅基流动（免费 SenseVoice）</button>
-                <button class="btn xs" onclick="applyAsrPreset('openai')">🌍 OpenAI Whisper</button>
-                <button class="btn xs" onclick="applyAsrPreset('local')">💻 本机 Whisper</button>
-              </div>
-
-              <label class="row-nowrap muted" style="cursor:pointer;">
-                <input type="checkbox" id="asr-enabled" /> 启用 ASR 兜底转写
-              </label>
-              <input type="text" id="asr-url" class="notranslate" translate="no" placeholder="例如 https://api.siliconflow.cn/v1/audio/transcriptions" />
-              <div class="row">
-                <input type="text" id="asr-model" class="notranslate" translate="no" placeholder="模型名（如 FunAudioLLM/SenseVoiceSmall）" style="flex:1;" />
-                <input type="password" id="asr-key" placeholder="API Key（留空沿用已保存，仅存本机）" style="flex:1;" />
-              </div>
-              <div class="row">
-                <button class="btn primary sm" onclick="saveAsrConfig()">保存 ASR 配置</button>
-                <span id="asr-save-msg" class="muted"></span>
-              </div>
-
-              <details class="fold" style="margin-top:2px;">
-                <summary>📖 1 分钟免费配置「硅基流动」语音转写教程（推荐）</summary>
-                <div class="fold-body muted" style="line-height:1.7;">
-                  <strong>① 一键填地址与模型：</strong> 点击上方 <strong>「🇨🇳 硅基流动（免费 SenseVoice）」</strong>，系统会自动填好接口地址和 <code>FunAudioLLM/SenseVoiceSmall</code>（识别中文、口语与方言极准，且免费额度充足）；<br />
-                  <strong>② 获取 API Key：</strong> 打开 <a href="https://cloud.siliconflow.cn/account/ak" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600;">硅基流动密钥页 cloud.siliconflow.cn ↗</a>，登录后点「新建 API 密钥」并复制 <code>sk-...</code>；<br />
-                  <strong>③ 启用并保存：</strong> 把密钥粘到上方 API Key 框，勾选「启用 ASR 兜底转写」，点「保存 ASR 配置」即可生效（密钥隔离存在你电脑本地 <code>data/credentials.local.json</code>，绝不会外泄）。
-                </div>
-              </details>
+            <label class="row-nowrap muted" style="cursor:pointer;">
+              <input type="checkbox" id="asr-enabled" /> 启用 ASR 兜底转写
+            </label>
+            <input type="text" id="asr-url" class="notranslate" translate="no" placeholder="例如 https://api.siliconflow.cn/v1/audio/transcriptions" />
+            <div class="row">
+              <input type="text" id="asr-model" class="notranslate" translate="no" placeholder="模型名（如 FunAudioLLM/SenseVoiceSmall）" style="flex:1;" />
+              <input type="password" id="asr-key" placeholder="API Key（留空沿用已保存，仅存本机）" style="flex:1;" />
             </div>
+            <div class="row">
+              <button class="btn primary sm" onclick="saveAsrConfig()">保存 ASR 配置</button>
+              <span id="asr-save-msg" class="muted"></span>
+            </div>
+
+            <details class="fold" open style="margin-top:4px;">
+              <summary>📖 1 分钟免费配置「硅基流动」语音转写教程（推荐）</summary>
+              <div class="fold-body muted" style="line-height:1.75;">
+                <strong>① 一键填地址与模型：</strong> 点击上方 <strong>「🇨🇳 硅基流动（免费 SenseVoice）」</strong>，系统会自动填好接口地址和 <code>FunAudioLLM/SenseVoiceSmall</code>（识别中文、口语与方言极准，且免费额度充足）；<br />
+                <strong>② 获取 API Key：</strong> 打开 <a href="https://cloud.siliconflow.cn/account/ak" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600;">硅基流动密钥页 cloud.siliconflow.cn ↗</a>，登录后点「新建 API 密钥」并复制 <code>sk-...</code>；<br />
+                <strong>③ 启用并保存：</strong> 把密钥粘到上方 API Key 框，勾选「启用 ASR 兜底转写」，点「保存 ASR 配置」即可生效（密钥隔离存在你电脑本地 <code>data/credentials.local.json</code>，绝不会外泄）。
+              </div>
+            </details>
           </div>
         </div>
       </section>
@@ -1809,7 +1897,32 @@
       }
     }
 
-    // ==================== 4. QQ 工具与表情 ====================
+    // ==================== 4. QQ 工具与表情（含分页表情库画廊） ====================
+    let ACTIVE_TOOL_TAB = 'stickers';
+    let STK_PAGE = 1;
+    let STK_PAGE_SIZE = 24;
+    let STK_BATCH_MODE = false;
+    const STK_SELECTED = new Set();
+
+    function switchToolTab(id) {
+      ACTIVE_TOOL_TAB = id;
+      document.querySelectorAll('[data-tooltab]').forEach(el => el.classList.toggle('active', el.dataset.tooltab === id));
+      document.getElementById('tool-pane-stickers').style.display = id === 'stickers' ? 'flex' : 'none';
+      document.getElementById('tool-pane-mcp').style.display = id === 'mcp' ? 'flex' : 'none';
+      document.getElementById('tool-pane-asr').style.display = id === 'asr' ? 'flex' : 'none';
+      if (id === 'mcp') renderMcpPanel();
+    }
+
+    function getFilteredStickers() {
+      const q = (document.getElementById('stk-search')?.value || '').trim().toLowerCase();
+      const emo = document.getElementById('stk-emotion-filter')?.value || '';
+      return (STATE?.stickers || []).filter(s => {
+        if (emo && s.emotion !== emo) return false;
+        if (!q) return true;
+        return `${s.name} ${s.emotion} ${s.character} ${(s.tags || []).join(' ')}`.toLowerCase().includes(q);
+      });
+    }
+
     function renderTools() {
       if (STATE.asrFallbackConfig) {
         const aEn = document.getElementById('asr-enabled');
@@ -1824,21 +1937,123 @@
         if (sDir && document.activeElement !== sDir) sDir.value = STATE.stickerSearchConfig.localFolderPath || '';
       }
 
-      document.getElementById('stickers-list').innerHTML = STATE.stickers.length ? STATE.stickers.map(s => `
-        <div class="sticker-card">
-          <div class="sticker-thumb">
-            ${s.filePath ? `<img src="/api/stickers/file/${encodeURIComponent(s.id)}" alt="${escapeHtml(s.name)}" loading="lazy" />` : escapeHtml(s.emojiPreview || '🖼️')}
+      const cntBadge = document.getElementById('tool-sticker-count');
+      if (cntBadge) cntBadge.textContent = String((STATE.stickers || []).length);
+
+      // 更新情绪下拉
+      const emoSel = document.getElementById('stk-emotion-filter');
+      if (emoSel) {
+        const cur = emoSel.value;
+        const emotions = Array.from(new Set((STATE.stickers || []).map(s => s.emotion).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'zh-CN'));
+        emoSel.innerHTML = '<option value="">全部情绪分类</option>' + emotions.map(e => `<option value="${escapeHtml(e)}">${escapeHtml(e)}</option>`).join('');
+        if (emotions.includes(cur)) emoSel.value = cur;
+      }
+
+      renderStickerGallery();
+    }
+
+    function renderStickerGallery() {
+      const all = getFilteredStickers();
+      const total = all.length;
+      const totalPages = Math.max(1, Math.ceil(total / STK_PAGE_SIZE));
+      if (STK_PAGE > totalPages) STK_PAGE = totalPages;
+      if (STK_PAGE < 1) STK_PAGE = 1;
+
+      const startIdx = (STK_PAGE - 1) * STK_PAGE_SIZE;
+      const pageItems = all.slice(startIdx, startIdx + STK_PAGE_SIZE);
+
+      const sumEl = document.getElementById('stk-filter-summary');
+      if (sumEl) {
+        sumEl.textContent = total === (STATE?.stickers?.length || 0)
+          ? `共 ${total} 张`
+          : `筛选出 ${total} / ${STATE?.stickers?.length || 0} 张`;
+      }
+      const batchCnt = document.getElementById('stk-batch-count');
+      if (batchCnt) batchCnt.textContent = `已选 ${STK_SELECTED.size} 张`;
+
+      const listEl = document.getElementById('stickers-list');
+      listEl.innerHTML = pageItems.length ? pageItems.map(s => {
+        const picked = STK_SELECTED.has(s.id);
+        return `
+          <div class="sticker-card ${picked ? 'picked' : ''}" onclick="${STK_BATCH_MODE ? `toggleStickerSelect('${s.id}')` : ''}">
+            ${STK_BATCH_MODE ? `<input type="checkbox" class="sticker-check" ${picked ? 'checked' : ''} onclick="event.stopPropagation();toggleStickerSelect('${s.id}')" />` : ''}
+            <div class="sticker-thumb">
+              ${!STK_BATCH_MODE ? `
+                <div class="sticker-actions">
+                  <button class="sticker-act-btn" onclick="event.stopPropagation();renameSticker('${s.id}','${escapeHtml(s.name)}')" title="改名">✎</button>
+                  <button class="sticker-act-btn del" onclick="event.stopPropagation();deleteSticker('${s.id}')" title="删除">✕</button>
+                </div>
+              ` : ''}
+              ${s.filePath ? `<img src="/api/stickers/file/${encodeURIComponent(s.id)}" alt="${escapeHtml(s.name)}" loading="lazy" />` : escapeHtml(s.emojiPreview || '🖼️')}
+            </div>
+            <div class="sticker-meta">
+              <div class="sticker-name" title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</div>
+              <div class="sticker-sub">
+                <span class="badge" style="font-size:10.5px;padding:1px 6px;">${escapeHtml(s.emotion)}</span>
+              </div>
+            </div>
           </div>
-          <div>
-            <strong style="font-size:13px;">${escapeHtml(s.name)}</strong>
-            <div class="muted" style="font-size:11.5px;">${escapeHtml(s.emotion)} · ${escapeHtml(s.tags.slice(0, 3).join(' / '))}</div>
+        `;
+      }).join('') : '<div class="muted" style="grid-column:1/-1;text-align:center;padding:40px;">暂无匹配的表情包。点击右上角「📤 批量选图」或「📂 选文件夹导入」快速入库。</div>';
+
+      // 分页控制条
+      const pagerEl = document.getElementById('stk-pager');
+      if (total <= STK_PAGE_SIZE) {
+        pagerEl.innerHTML = total ? `<span class="muted">已显示全部 ${total} 张表情</span>` : '';
+      } else {
+        const endNum = Math.min(startIdx + STK_PAGE_SIZE, total);
+        pagerEl.innerHTML = `
+          <span class="muted">显示第 ${startIdx + 1}–${endNum} 张，共 ${total} 张</span>
+          <div class="row" style="gap:6px;">
+            <button class="btn xs" ${STK_PAGE <= 1 ? 'disabled style="opacity:.45;cursor:not-allowed;"' : ''} onclick="goStickerPage(1)">« 首页</button>
+            <button class="btn xs" ${STK_PAGE <= 1 ? 'disabled style="opacity:.45;cursor:not-allowed;"' : ''} onclick="goStickerPage(${STK_PAGE - 1})">‹ 上一页</button>
+            <span class="badge accent">第 ${STK_PAGE} / ${totalPages} 页</span>
+            <button class="btn xs" ${STK_PAGE >= totalPages ? 'disabled style="opacity:.45;cursor:not-allowed;"' : ''} onclick="goStickerPage(${STK_PAGE + 1})">下一页 ›</button>
+            <button class="btn xs" ${STK_PAGE >= totalPages ? 'disabled style="opacity:.45;cursor:not-allowed;"' : ''} onclick="goStickerPage(${totalPages})">末页 »</button>
           </div>
-          <div class="row" style="justify-content:flex-end;gap:6px;">
-            <button class="btn xs" onclick="renameSticker('${s.id}','${escapeHtml(s.name)}')">改名</button>
-            <button class="btn xs danger" onclick="deleteSticker('${s.id}')">删除</button>
-          </div>
-        </div>
-      `).join('') : '<div class="muted">暂无自定义表情包。Agent 在聊天中看到喜欢的表情会自主收藏，也可自己在线搜表情入库。</div>';
+        `;
+      }
+    }
+
+    function goStickerPage(p) {
+      STK_PAGE = p;
+      renderStickerGallery();
+      document.getElementById('tool-pane-stickers')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    function toggleStickerBatchMode() {
+      STK_BATCH_MODE = !STK_BATCH_MODE;
+      if (!STK_BATCH_MODE) STK_SELECTED.clear();
+      document.getElementById('stk-batch-bar').style.display = STK_BATCH_MODE ? 'flex' : 'none';
+      document.getElementById('btn-stk-batch').textContent = STK_BATCH_MODE ? '完成批量' : '☑ 批量管理';
+      renderStickerGallery();
+    }
+    function toggleStickerSelect(id) {
+      if (STK_SELECTED.has(id)) STK_SELECTED.delete(id);
+      else STK_SELECTED.add(id);
+      renderStickerGallery();
+    }
+    function selectCurrentPageStickers() {
+      const all = getFilteredStickers();
+      const start = (STK_PAGE - 1) * STK_PAGE_SIZE;
+      for (const s of all.slice(start, start + STK_PAGE_SIZE)) STK_SELECTED.add(s.id);
+      renderStickerGallery();
+    }
+    async function batchRetagStickers() {
+      const ids = Array.from(STK_SELECTED);
+      if (!ids.length) { alert('请先勾选至少一张表情'); return; }
+      const emotion = prompt(`为选中的 ${ids.length} 张表情统一设置情绪标签（如 开心 / 委屈 / 搞怪）：`, '开心');
+      if (!emotion?.trim()) return;
+      await api('/api/stickers/batch-manage', { action: 'emotion', ids, emotion: emotion.trim() });
+      STK_SELECTED.clear();
+      await refreshState();
+    }
+    async function batchDeleteStickers() {
+      const ids = Array.from(STK_SELECTED);
+      if (!ids.length) { alert('请先勾选至少一张表情'); return; }
+      if (!confirm(`确定删除选中的 ${ids.length} 张自定义表情吗？`)) return;
+      await api('/api/stickers/batch-manage', { action: 'delete', ids });
+      STK_SELECTED.clear();
+      await refreshState();
     }
 
     // ==================== 5. 实时流与日志 ====================
