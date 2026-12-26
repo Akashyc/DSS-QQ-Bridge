@@ -1310,13 +1310,34 @@ export class DSSQQBridgeEngine {
     this.emit('state', this.getSnapshot());
   }
 
-  private async runAsrFallback(audioPath: string): Promise<string | null> {
-    if (!this.asrFallbackConfig.enabled || !this.asrFallbackConfig.endpointUrl || !fs.existsSync(audioPath)) {
+  private async runAsrFallback(audioPathOrUrl: string): Promise<string | null> {
+    if (!this.asrFallbackConfig.enabled || !this.asrFallbackConfig.endpointUrl || !audioPathOrUrl) {
       return null;
     }
+    let localFile = audioPathOrUrl;
+    if (/^https?:\/\//i.test(audioPathOrUrl)) {
+      try {
+        const dl = await fetch(audioPathOrUrl, { signal: AbortSignal.timeout(15_000) });
+        if (!dl.ok) return null;
+        const maxBytes = 16 * 1024 * 1024;
+        const cl = Number(dl.headers.get('content-length') || '0');
+        if (cl > maxBytes) return null;
+        const arr = Buffer.from(await dl.arrayBuffer());
+        if (arr.length === 0 || arr.length > maxBytes) return null;
+        const ct = (dl.headers.get('content-type') || '').toLowerCase();
+        const ext = ct.includes('wav') ? '.wav' : ct.includes('mp3') || ct.includes('mpeg') ? '.mp3' : ct.includes('ogg') ? '.ogg' : '.amr';
+        if (!fs.existsSync(this.mediaCacheDir)) fs.mkdirSync(this.mediaCacheDir, { recursive: true });
+        localFile = path.join(this.mediaCacheDir, `asr_${Date.now()}_${crypto.randomBytes(3).toString('hex')}${ext}`);
+        fs.writeFileSync(localFile, arr);
+      } catch {
+        return null;
+      }
+    }
+    if (!fs.existsSync(localFile)) return null;
+
     const form = new FormData();
-    const buf = fs.readFileSync(audioPath);
-    form.append('file', new Blob([buf]), path.basename(audioPath));
+    const buf = fs.readFileSync(localFile);
+    form.append('file', new Blob([buf]), path.basename(localFile));
     form.append('model', this.asrFallbackConfig.model);
     const headers: Record<string, string> = {};
     if (this.credentials.asrApiKey) headers.Authorization = `Bearer ${this.credentials.asrApiKey}`;
@@ -1452,6 +1473,9 @@ export class DSSQQBridgeEngine {
       appSecret: resolvedSecret,
       sandboxMode: params.sandboxMode,
       autoReconnect,
+      mediaCacheDir: this.mediaCacheDir,
+      maxMediaMb: 16,
+      asrFallback: (p) => this.runAsrFallback(p),
     });
     adapter.onIncoming((ev) => void this.ingestMessage(ev));
     adapter.onStatusChange((connected, detail) => {
@@ -2009,6 +2033,28 @@ export class DSSQQBridgeEngine {
       this.rateBuckets.set(bucketKey, hits);
     }
 
+    // 9a. 收到戳一戳且开启自动回戳时，顺手回戳一次
+    if (event.isPoke && resolved.pokeBack.effectiveValue) {
+      const liveAdapter = this.liveAdapters.get(acc.accountId);
+      if (liveAdapter?.isConnected()) {
+        void liveAdapter.sendMessage({
+          accountId: acc.accountId,
+          channelType: event.channelType,
+          channelId: event.channelId,
+          text: '',
+          pokeTargetUserId: event.senderId,
+        });
+      }
+    }
+
+    // 9b. 收到触发消息时立刻贴一个 QQ 表情确认收到（👀 / ✨，不阻塞主流程）
+    if (resolved.reactionOnMention.effectiveValue && !event.isPoke) {
+      const liveAdapter = this.liveAdapters.get(acc.accountId);
+      if (liveAdapter?.isConnected() && liveAdapter.reactEmoji) {
+        void liveAdapter.reactEmoji(event.eventId, resolved.reactionEmojiId.effectiveValue || '128064');
+      }
+    }
+
     // 10. 自适应语速与连发合并
     this.pacing.recordMessage(sessionId, event.senderId, event.timestamp);
     const bufKey = `${sessionId}::${event.senderId}`;
@@ -2487,8 +2533,15 @@ export class DSSQQBridgeEngine {
     if (now - lastCheck < intervalMs || list.length < 2) {
       return false;
     }
-    this.naturalLastCheck.set(sess.sessionId, now);
-    return /[？?吗呢吧！!]|大家|觉得|推荐|怎么|为什么/.test(event.text);
+    const topics = (resolved.naturalTopics.effectiveValue ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean);
+    const hit =
+      topics.length > 0
+        ? topics.some((t) => event.text.toLowerCase().includes(t))
+        : /[？?吗呢吧！!]|大家|觉得|推荐|怎么|为什么/.test(event.text);
+    if (hit) {
+      this.naturalLastCheck.set(sess.sessionId, now);
+    }
+    return hit;
   }
 
   async reactEmojiToMessage(

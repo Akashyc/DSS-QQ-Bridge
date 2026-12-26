@@ -134,6 +134,11 @@ export interface SessionPreferences {
   naturalWindowSec: number;
   naturalMaxMsgs: number;
   naturalIntervalMin: number;
+  /** 自然参与关注话题词白名单（非空时命中任一话题词才顺嘴搭话；留空按疑问/互动语气轻判断） */
+  naturalTopics: string[];
+  /** 触发接话时立刻给原消息贴一个 QQ 表情确认收到（如 👀 / ✨） */
+  reactionOnMention: boolean;
+  reactionEmojiId: string;
   multiStepReply: boolean;
 
   // 3. 表达与理解

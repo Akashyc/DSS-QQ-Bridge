@@ -665,10 +665,11 @@ export class OneBotV11Adapter implements QQAdapter {
       }
     }
 
-    // 3. 若平台不支持 fetch_ptt_text，但拿到了本地音频路径且配置了 ASR 兜底，则调用兜底转写
-    if (!transcript && resolvedFile && this.options.asrFallback) {
+    // 3. 若平台不支持 fetch_ptt_text，但拿到了本地音频路径或远程 URL 且配置了 ASR 兜底，则调用兜底转写
+    const asrTarget = resolvedFile || url;
+    if (!transcript && asrTarget && this.options.asrFallback) {
       try {
-        const fallbackText = await this.options.asrFallback(resolvedFile);
+        const fallbackText = await this.options.asrFallback(asrTarget);
         if (fallbackText) transcript = fallbackText.trim();
       } catch {
         // 兜底失败安静回退

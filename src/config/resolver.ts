@@ -65,6 +65,9 @@ export function resolveSessionPreferences(
     naturalWindowSec: resolveField('naturalWindowSec'),
     naturalMaxMsgs: resolveField('naturalMaxMsgs'),
     naturalIntervalMin: resolveField('naturalIntervalMin'),
+    naturalTopics: resolveField('naturalTopics'),
+    reactionOnMention: resolveField('reactionOnMention'),
+    reactionEmojiId: resolveField('reactionEmojiId'),
     multiStepReply: resolveField('multiStepReply'),
 
     quoteOriginal: resolveField('quoteOriginal'),
@@ -118,6 +121,11 @@ export function resolveSessionPreferences(
   if (resolved.pokeBack.value && !account.capabilities.supportsPoke) {
     resolved.pokeBack.effectiveValue = false;
     resolved.pokeBack.degradedReason = '当前接入通道不支持戳一戳动作';
+  }
+
+  if (resolved.reactionOnMention.value && account.adapterKind === 'official-sdk') {
+    resolved.reactionOnMention.effectiveValue = false;
+    resolved.reactionOnMention.degradedReason = '腾讯官方 QQ 机器人暂不支持给群消息贴表情回应';
   }
 
   if (resolved.imageGenEnabled.value) {

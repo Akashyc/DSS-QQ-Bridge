@@ -1065,3 +1065,370 @@ test('入站多模态图片直喂 + 急停/叫停原生中断 DSH 回合 + 24h �
   }
 });
 
+test('第一档增强：触发自动贴表情 + 自然参与话题词 + 自动回戳 + 跨容器 ASR URL 下载', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const http = await import('node:http');
+  const { WebSocketServer } = await import('ws');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dss-qq-t1-'));
+  const reactions: Array<{ message_id: unknown; emoji_id: unknown }> = [];
+  const pokes: Array<Record<string, unknown>> = [];
+
+  // 1) 临时 HTTP 服务：同时充当音频文件源和 ASR 转写接口
+  const mediaAsrServer = http.createServer(async (req, res) => {
+    if (req.url === '/voice.wav') {
+      res.writeHead(200, { 'Content-Type': 'audio/wav' });
+      res.end(Buffer.from('RIFF0000WAVEfmt ', 'utf8'));
+      return;
+    }
+    if (req.url === '/asr') {
+      for await (const _ of req) { /* consume multipart */ }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ text: '跨容器语音转写成功啦' }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((resolve) => mediaAsrServer.listen(0, '127.0.0.1', () => resolve()));
+  const mediaPort = (mediaAsrServer.address() as { port: number }).port;
+
+  // 2) 临时 OneBot 服务器
+  const obServer = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await new Promise<void>((resolve) => obServer.once('listening', () => resolve()));
+  const obPort = (obServer.address() as { port: number }).port;
+  let obClient: { send(data: string): void } | undefined;
+
+  obServer.on('connection', (ws) => {
+    obClient = ws;
+    ws.on('message', (raw) => {
+      const req = JSON.parse(raw.toString()) as { action: string; params?: Record<string, unknown>; echo?: string };
+      if (req.action === 'get_login_info') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: { user_id: 300000001, nickname: '星见' }, echo: req.echo }));
+      } else if (req.action === 'get_friend_list') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: [], echo: req.echo }));
+      } else if (req.action === 'get_group_list') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: [{ group_id: 200000001, group_name: '话题测试群' }], echo: req.echo }));
+      } else if (req.action === 'set_msg_emoji_like') {
+        reactions.push({ message_id: req.params?.message_id, emoji_id: req.params?.emoji_id });
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: {}, echo: req.echo }));
+      } else if (req.action === 'send_poke') {
+        pokes.push(req.params ?? {});
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: {}, echo: req.echo }));
+      } else if (req.action === 'fetch_ptt_text' || req.action === 'get_record') {
+        ws.send(JSON.stringify({ status: 'failed', retcode: 100, data: {}, echo: req.echo }));
+      } else {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 9001 }, echo: req.echo }));
+      }
+    });
+  });
+
+  try {
+    const engine = new DSSQQBridgeEngine({
+      stateFilePath: path.join(tmpDir, 'state.json'),
+      enableTestFixtures: true,
+      pacingTimeScale: 0,
+    });
+    engine.updateAsrFallbackConfig({
+      enabled: true,
+      endpointUrl: `http://127.0.0.1:${mediaPort}/asr`,
+      model: 'SenseVoiceSmall',
+    });
+    const conn = await engine.connectExternalOneBot({
+      accountId: 'bot_estrella_main',
+      wsUrl: `ws://127.0.0.1:${obPort}`,
+      expectedBotId: '300000001',
+      mediaDeliveryMode: 'upload-base64',
+      autoReconnect: false,
+    });
+    assert.equal(conn.ok, true);
+
+    engine.updateSession('group:200000001', {
+      open: true,
+      overrides: {
+        participationMode: 'natural',
+        naturalTopics: ['天文望远镜'],
+        reactionOnMention: true,
+        reactionEmojiId: '128064',
+        pokeBack: true,
+      },
+    });
+
+    // A) 自然参与：非话题词保持安静，命中「天文望远镜」触发并自动贴 👀 表情
+    const m1 = await engine.ingestMessage({
+      eventId: 'ev_nat_1',
+      accountId: 'bot_estrella_main',
+      adapterKind: 'onebot-v11',
+      channelType: 'group',
+      channelId: '200000001',
+      channelName: '话题测试群',
+      senderId: '88001',
+      senderName: '小林',
+      text: '今天中午吃什么呀？',
+      mentionsBot: false,
+      repliesToBot: false,
+      timestamp: Date.now(),
+    });
+    assert.equal(m1.accepted, false);
+
+    const m2 = await engine.ingestMessage({
+      eventId: 'ev_nat_2',
+      accountId: 'bot_estrella_main',
+      adapterKind: 'onebot-v11',
+      channelType: 'group',
+      channelId: '200000001',
+      channelName: '话题测试群',
+      senderId: '88001',
+      senderName: '小林',
+      text: '我刚买了一台天文望远镜',
+      mentionsBot: false,
+      repliesToBot: false,
+      timestamp: Date.now() + 100,
+    });
+    assert.equal(m2.accepted, true);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.ok(reactions.some((r) => String(r.emoji_id) === '128064'));
+
+    // B) 收到戳一戳自动回戳
+    await engine.ingestMessage({
+      eventId: 'ev_poke_1',
+      accountId: 'bot_estrella_main',
+      adapterKind: 'onebot-v11',
+      channelType: 'group',
+      channelId: '200000001',
+      channelName: '话题测试群',
+      senderId: '88001',
+      senderName: '小林',
+      text: '',
+      mentionsBot: false,
+      repliesToBot: false,
+      isPoke: true,
+      timestamp: Date.now() + 200,
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    assert.ok(pokes.some((p) => String(p.user_id) === '88001'));
+
+    // C) 跨容器 OneBot 只带语音 URL 时，通过下载 + ASR 兜底转写出文字
+    assert.ok(obClient);
+    obClient!.send(
+      JSON.stringify({
+        post_type: 'message',
+        message_type: 'group',
+        message_id: 777123,
+        group_id: 200000001,
+        user_id: 88001,
+        sender: { nickname: '小林' },
+        message: [
+          { type: 'at', data: { qq: '300000001' } },
+          { type: 'record', data: { file: 'remote_only.wav', url: `http://127.0.0.1:${mediaPort}/voice.wav` } },
+        ],
+        time: Math.floor(Date.now() / 1000),
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 250));
+    const voiceIn = engine.getSnapshot().liveStream.find((m) => m.direction === 'in' && m.text.includes('跨容器语音转写成功啦'));
+    assert.ok(voiceIn, '跨容器语音 URL 应经下载并由 ASR 兜底转写成功');
+
+    await engine.disconnectAccountAdapter('bot_estrella_main');
+  } finally {
+    for (const c of obServer.clients) c.terminate();
+    obServer.close();
+    mediaAsrServer.closeAllConnections?.();
+    mediaAsrServer.close();
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
+test('第二档增强：官方 QQ 机器人富媒体上传与附件解析 + 真实 stdio Codex App Server 多模态/中断回环', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const http = await import('node:http');
+  const { WebSocketServer } = await import('ws');
+  const { OfficialQQAdapter } = await import('../src/adapters/official-qq.js');
+  const { CodexAppServerDriver } = await import('../src/drivers/codex-app-server-driver.js');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dss-qq-t2-'));
+  const sampleImg = path.join(tmpDir, 'cat.png');
+  fs.writeFileSync(sampleImg, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+
+  // 1) 官方 QQ 机器人本地回环验证（/files 富媒体上传 + msg_type=7 + attachments 入站图片缓存）
+  const uploadedFiles: Array<Record<string, unknown>> = [];
+  const sentOfficialMsgs: Array<Record<string, unknown>> = [];
+  const gwServer = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await new Promise<void>((resolve) => gwServer.once('listening', () => resolve()));
+  const gwPort = (gwServer.address() as { port: number }).port;
+  let gwClient: { send(data: string): void } | undefined;
+
+  gwServer.on('connection', (ws) => {
+    gwClient = ws;
+    ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 60_000 } }));
+    ws.on('message', (raw) => {
+      const frame = JSON.parse(raw.toString()) as { op: number };
+      if (frame.op === 2) {
+        ws.send(JSON.stringify({ op: 0, t: 'READY', d: { user: { id: 'off_bot_1', username: '官方星见' } } }));
+      }
+    });
+  });
+
+  const officialApi = http.createServer(async (req, res) => {
+    const url = req.url || '/';
+    if (url === '/token') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ access_token: 'mock_qq_token', expires_in: 7200 }));
+      return;
+    }
+    if (url === '/gateway/bot') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ url: `ws://127.0.0.1:${gwPort}` }));
+      return;
+    }
+    if (url === '/cdn/pic.png') {
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      res.end(fs.readFileSync(sampleImg));
+      return;
+    }
+    if (url.endsWith('/files')) {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      uploadedFiles.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ file_info: 'official_file_info_abc' }));
+      return;
+    }
+    if (url.endsWith('/messages')) {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      sentOfficialMsgs.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ id: 'off_msg_999' }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((resolve) => officialApi.listen(0, '127.0.0.1', () => resolve()));
+  const apiPort = (officialApi.address() as { port: number }).port;
+
+  // 2) 真实子进程 Codex App Server JSON-RPC 回环脚本
+  const mockCodexScript = path.join(tmpDir, 'mock-codex.mjs');
+  fs.writeFileSync(
+    mockCodexScript,
+    `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ id: msg.id, result: { serverInfo: { name: 'mock-codex' } } }) + '\\n');
+  } else if (msg.method === 'thread/start') {
+    process.stdout.write(JSON.stringify({ id: msg.id, result: { thread: { id: 'thr_real_1' } } }) + '\\n');
+  } else if (msg.method === 'thread/resume') {
+    process.stdout.write(JSON.stringify({ id: msg.id, result: { ok: true } }) + '\\n');
+  } else if (msg.method === 'turn/start') {
+    const hasImg = Array.isArray(msg.params?.input) && msg.params.input.some((x) => x.type === 'localImage');
+    const turnId = 'turn_codex_1';
+    process.stdout.write(JSON.stringify({ id: msg.id, result: { turn: { id: turnId } } }) + '\\n');
+    setTimeout(() => {
+      process.stdout.write(JSON.stringify({ method: 'item/completed', params: { turnId, item: { type: 'agentMessage', text: 'Codex过渡句：已收到图片=' + hasImg } } }) + '\\n');
+    }, 20);
+    setTimeout(() => {
+      process.stdout.write(JSON.stringify({ method: 'item/agentMessage/delta', params: { turnId, delta: 'Codex最终答复' } }) + '\\n');
+      process.stdout.write(JSON.stringify({ method: 'turn/completed', params: { turnId, turn: { status: 'completed' } } }) + '\\n');
+    }, 50);
+  } else if (msg.method === 'turn/interrupt') {
+    process.stdout.write(JSON.stringify({ id: msg.id, result: { interrupted: true } }) + '\\n');
+  }
+});
+`,
+    'utf8',
+  );
+
+  const codexDriver = new CodexAppServerDriver({
+    command: process.execPath,
+    args: [mockCodexScript],
+    cwd: os.tmpdir(),
+  });
+
+  try {
+    const official = new OfficialQQAdapter({
+      accountId: 'acc_off_1',
+      appId: '102000001',
+      appSecret: 'secret_demo',
+      mediaCacheDir: path.join(tmpDir, 'media'),
+      apiBaseOverride: `http://127.0.0.1:${apiPort}`,
+      tokenUrlOverride: `http://127.0.0.1:${apiPort}/token`,
+    });
+    const receivedEvents: Array<Record<string, unknown>> = [];
+    official.onIncoming((ev) => receivedEvents.push(ev as unknown as Record<string, unknown>));
+
+    const conn = await official.connect();
+    assert.equal(conn.ok, true);
+
+    // 验证出站官方图片先走 /files 上传，再发 msg_type=7
+    const sendRes = await official.sendMessage({
+      accountId: 'acc_off_1',
+      channelType: 'group',
+      channelId: 'grp_openid_1',
+      text: '送你一张猫猫图',
+      imageLocalPath: sampleImg,
+      replyToEventId: 'ev_orig_1',
+    });
+    assert.equal(sendRes.accepted, true);
+    assert.equal(uploadedFiles.length, 1);
+    assert.equal(uploadedFiles[0].file_type, 1);
+    assert.equal(sentOfficialMsgs[0].msg_type, 7);
+
+    // 验证入站 attachments 图片自动缓存落盘
+    gwClient!.send(
+      JSON.stringify({
+        op: 0,
+        t: 'GROUP_AT_MESSAGE_CREATE',
+        d: {
+          id: 'off_ev_pic_1',
+          group_openid: 'grp_openid_1',
+          author: { member_openid: 'mem_openid_1' },
+          content: '帮我看下这张图',
+          attachments: [{ content_type: 'image/png', url: `http://127.0.0.1:${apiPort}/cdn/pic.png`, size: 8 }],
+        },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(receivedEvents.length, 1);
+    assert.equal(receivedEvents[0].mediaType, 'image');
+    assert.ok(typeof receivedEvents[0].mediaLocalPath === 'string' && fs.existsSync(receivedEvents[0].mediaLocalPath as string));
+    await official.disconnect();
+
+    // 验证 Codex App Server 驱动真子进程全链路（多模态 localImage + 过渡句 + 最终答复）
+    const steps: string[] = [];
+    const codexRes = await codexDriver.runTurn({
+      sessionKey: 'acc1:group:200000001',
+      channelType: 'group',
+      channelId: '200000001',
+      channelName: 'Codex测试群',
+      speakerId: '100000001',
+      speakerDisplayName: '测试用户',
+      ownerDisplayName: '阿尼姆斯',
+      isOwner: true,
+      messages: [{ messageId: 'm1', text: '看看这张猫图', timestamp: Date.now() }],
+      images: [{ localPath: sampleImg, mimeType: 'image/png' }],
+      allowedCapabilities: { voice: false, imagePicker: false, webSearch: true, imageGen: false, videoGen: false },
+      allowIntermediateSteps: true,
+      onIntermediateStep: (t) => steps.push(t),
+    });
+    assert.equal(codexRes.status, 'completed');
+    assert.equal(steps[0], 'Codex过渡句：已收到图片=true');
+    assert.equal(codexRes.replyText, 'Codex最终答复');
+  } finally {
+    codexDriver.shutdown();
+    for (const c of gwServer.clients) c.terminate();
+    gwServer.close();
+    officialApi.closeAllConnections?.();
+    officialApi.close();
+    await new Promise((r) => setTimeout(r, 60));
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+

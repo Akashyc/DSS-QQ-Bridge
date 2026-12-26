@@ -28,6 +28,9 @@ export const DEFAULT_PRIVATE_PREFERENCES: SessionPreferences = {
   naturalWindowSec: 60,
   naturalMaxMsgs: 6,
   naturalIntervalMin: 5,
+  naturalTopics: [],
+  reactionOnMention: false,
+  reactionEmojiId: '128064',
   multiStepReply: true,
 
   quoteOriginal: false,
@@ -60,6 +63,7 @@ export const DEFAULT_GROUP_PREFERENCES: SessionPreferences = {
   baseWaitSec: 3,
   incompleteExtraWaitSec: 10,
   maxMergeWaitSec: 40,
+  reactionOnMention: true,
 };
 
 /** 五种预设会话模板（对应架构设计文档） */

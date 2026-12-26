@@ -623,6 +623,72 @@
                 </div>
                 <div id="acc-owner-summary" class="row muted"></div>
               </div>
+
+              <!-- 折叠卡片：账号级默认设置（私聊 / 群聊） -->
+              <details class="fold">
+                <summary>⚙️ 账号级默认设置（本账号下私聊 / 群聊的全局初始偏好）</summary>
+                <div class="fold-body col">
+                  <div class="muted">只影响仍在「跟随账号默认」的会话，不会覆盖已单独设置或套用模板的群。</div>
+                  <div class="grid-2">
+                    <div class="subpanel stack-sm">
+                      <strong style="font-size:13px;">群聊默认规则</strong>
+                      <div class="row" style="justify-content:space-between;">
+                        <span class="muted">群内参与方式</span>
+                        <select id="def-grp-mode">
+                          <option value="continuous">连续交流</option>
+                          <option value="mention">点名回应</option>
+                          <option value="natural">自然参与</option>
+                          <option value="silent">完全静默</option>
+                        </select>
+                      </div>
+                      <div class="row" style="justify-content:space-between;">
+                        <span class="muted">触发自动贴表情</span>
+                        <select id="def-grp-react"><option value="true">开启</option><option value="false">关闭</option></select>
+                      </div>
+                      <div class="row" style="justify-content:space-between;">
+                        <span class="muted">长文字策略</span>
+                        <select id="def-grp-long"><option value="single">整条优先</option><option value="segmented">按语义分段</option></select>
+                      </div>
+                      <div class="row" style="justify-content:space-between;">
+                        <span class="muted">入站图片多模态</span>
+                        <select id="def-grp-vision"><option value="true">开启</option><option value="false">关闭</option></select>
+                      </div>
+                      <div class="row" style="justify-content:space-between;">
+                        <span class="muted">每分钟限频（0=不限）</span>
+                        <input type="number" id="def-grp-rate" min="0" max="60" style="width:76px;" />
+                      </div>
+                    </div>
+
+                    <div class="subpanel stack-sm">
+                      <strong style="font-size:13px;">私聊默认规则</strong>
+                      <div class="row" style="justify-content:space-between;">
+                        <span class="muted">触发自动贴表情</span>
+                        <select id="def-pri-react"><option value="true">开启</option><option value="false">关闭</option></select>
+                      </div>
+                      <div class="row" style="justify-content:space-between;">
+                        <span class="muted">长文字策略</span>
+                        <select id="def-pri-long"><option value="single">整条优先</option><option value="segmented">按语义分段</option></select>
+                      </div>
+                      <div class="row" style="justify-content:space-between;">
+                        <span class="muted">多步骤先发过渡句</span>
+                        <select id="def-pri-multi"><option value="true">开启</option><option value="false">关闭</option></select>
+                      </div>
+                      <div class="row" style="justify-content:space-between;">
+                        <span class="muted">入站图片多模态</span>
+                        <select id="def-pri-vision"><option value="true">开启</option><option value="false">关闭</option></select>
+                      </div>
+                      <div class="row" style="justify-content:space-between;">
+                        <span class="muted">连发基础停顿（秒）</span>
+                        <input type="number" id="def-pri-wait" min="0" max="15" style="width:76px;" />
+                      </div>
+                    </div>
+                  </div>
+                  <div class="row">
+                    <button class="btn primary sm" onclick="saveAccountDefaults()">保存账号默认设置</button>
+                    <span id="acc-defaults-msg" class="muted"></span>
+                  </div>
+                </div>
+              </details>
             </div>
           </div>
         </div>
@@ -1132,6 +1198,26 @@
         : '<span class="muted">尚未绑定本人 QQ（建议绑定，群聊才能识别你并启用 /new 等本人命令）</span>';
       const activeCode = STATE.activeBindChallenges.filter(c => c.accountId === acc.accountId).slice(-1)[0];
       document.getElementById('bind-code-display').innerHTML = activeCode ? `<span class="code-box">${activeCode.code}</span>` : '';
+
+      // 填充账号级默认设置表单
+      const gd = acc.defaults?.group;
+      const pd = acc.defaults?.private;
+      if (gd) {
+        const el = (id) => document.getElementById(id);
+        if (el('def-grp-mode')) el('def-grp-mode').value = gd.participationMode || 'continuous';
+        if (el('def-grp-react')) el('def-grp-react').value = String(Boolean(gd.reactionOnMention));
+        if (el('def-grp-long')) el('def-grp-long').value = gd.longText || 'single';
+        if (el('def-grp-vision')) el('def-grp-vision').value = String(Boolean(gd.visionAutoUnderstand));
+        if (el('def-grp-rate') && document.activeElement !== el('def-grp-rate')) el('def-grp-rate').value = String(gd.rateLimitPerMinute ?? 0);
+      }
+      if (pd) {
+        const el = (id) => document.getElementById(id);
+        if (el('def-pri-react')) el('def-pri-react').value = String(Boolean(pd.reactionOnMention));
+        if (el('def-pri-long')) el('def-pri-long').value = pd.longText || 'single';
+        if (el('def-pri-multi')) el('def-pri-multi').value = String(Boolean(pd.multiStepReply));
+        if (el('def-pri-vision')) el('def-pri-vision').value = String(Boolean(pd.visionAutoUnderstand));
+        if (el('def-pri-wait') && document.activeElement !== el('def-pri-wait')) el('def-pri-wait').value = String(pd.baseWaitSec ?? 3);
+      }
     }
 
     // ==================== 3. 会话与规则 ====================
@@ -1337,10 +1423,29 @@
               </select>`,
             })}
             ${renderSettingRow({
+              title: '触发时自动贴 QQ 表情确认',
+              desc: '命中点名或触发条件后，0.2 秒内先给原消息贴一个小表情（如 👀），让对方知道听见了。',
+              field: r.reactionOnMention,
+              controlHtml: `${selectBool(s.sessionId, 'reactionOnMention', r.reactionOnMention.effectiveValue)}
+                <select onchange="setOverride('${s.sessionId}','reactionEmojiId',this.value)">
+                  <option value="128064" ${r.reactionEmojiId.effectiveValue === '128064' ? 'selected' : ''}>👀 正在看</option>
+                  <option value="10024" ${r.reactionEmojiId.effectiveValue === '10024' ? 'selected' : ''}>✨ 收到</option>
+                  <option value="124" ${r.reactionEmojiId.effectiveValue === '124' ? 'selected' : ''}>👌 OK</option>
+                  <option value="76" ${r.reactionEmojiId.effectiveValue === '76' ? 'selected' : ''}>👍 赞</option>
+                </select>`,
+            })}
+            ${renderSettingRow({
               title: '多步骤实时先发过渡句',
               desc: 'Agent 调工具或画图耗时较长时，每干完一小步立刻先发过渡话到 QQ，避免干等。',
               field: r.multiStepReply,
               controlHtml: selectBool(s.sessionId, 'multiStepReply', r.multiStepReply.effectiveValue),
+            })}
+            ${renderSettingRow({
+              title: '自然参与关注话题词',
+              desc: '仅在「自然参与」模式下生效：填入关心的话题词（逗号分隔），命中才顺嘴搭话；留空则按疑问/互动语气轻判断。',
+              field: r.naturalTopics,
+              controlHtml: `<input type="text" id="natural-topics-in" value="${escapeHtml((r.naturalTopics.effectiveValue || []).join(', '))}" placeholder="例如：画图, 星空, 游戏" style="width:210px;" />
+                <button class="btn sm" onclick="saveNaturalTopics('${s.sessionId}')">保存</button>`,
             })}
             ${renderSettingRow({
               title: '空 @ 等待补句',
@@ -1358,6 +1463,41 @@
                 <input type="text" value="${r.dndEnd.effectiveValue}" style="width:66px;text-align:center;" onchange="setOverride('${s.sessionId}','dndEnd',this.value)" />`,
             })}
           </div>
+
+          <details class="fold" style="margin-top:12px;">
+            <summary>🎛️ 高级节奏、跟聊窗口与限频参数</summary>
+            <div class="fold-body" style="padding:0;">
+              <div class="settings-group" style="border:none;border-radius:0;">
+                ${renderSettingRow({
+                  title: '连发合并基础停顿',
+                  desc: '同一人连发碎句时的基础等待秒数（自适应语速会在此基础上动态微调）。',
+                  field: r.baseWaitSec,
+                  controlHtml: `<input type="number" min="0" max="20" value="${r.baseWaitSec.effectiveValue}" style="width:76px;" onchange="setOverride('${s.sessionId}','baseWaitSec',Number(this.value))" /><span class="muted">秒</span>`,
+                })}
+                ${renderSettingRow({
+                  title: '连续交流跟聊窗口',
+                  desc: '首次回复后允许同一人免 @ 直接追问的时长与最多轮数。',
+                  field: r.followUpWindowSec,
+                  controlHtml: `<input type="number" min="10" max="600" value="${r.followUpWindowSec.effectiveValue}" style="width:76px;" onchange="setOverride('${s.sessionId}','followUpWindowSec',Number(this.value))" /><span class="muted">秒 / 最多</span>
+                    <input type="number" min="1" max="10" value="${r.followUpMaxTurns.effectiveValue}" style="width:64px;" onchange="setOverride('${s.sessionId}','followUpMaxTurns',Number(this.value))" /><span class="muted">轮</span>`,
+                })}
+                ${renderSettingRow({
+                  title: '自然参与取材与冷却',
+                  desc: '内存暂存的群消息时间窗、最多条数与两次主动搭话的最短冷却间隔。',
+                  field: r.naturalIntervalMin,
+                  controlHtml: `<input type="number" min="15" max="300" value="${r.naturalWindowSec.effectiveValue}" style="width:66px;" onchange="setOverride('${s.sessionId}','naturalWindowSec',Number(this.value))" /><span class="muted">秒 ·</span>
+                    <input type="number" min="2" max="20" value="${r.naturalMaxMsgs.effectiveValue}" style="width:58px;" onchange="setOverride('${s.sessionId}','naturalMaxMsgs',Number(this.value))" /><span class="muted">条 · 冷却</span>
+                    <input type="number" min="1" max="60" value="${r.naturalIntervalMin.effectiveValue}" style="width:58px;" onchange="setOverride('${s.sessionId}','naturalIntervalMin',Number(this.value))" /><span class="muted">分</span>`,
+                })}
+                ${renderSettingRow({
+                  title: '每分钟回复限频（防刷屏）',
+                  desc: '同一发言人每分钟最多触发多少轮回复（0 表示不附加本地限制）。',
+                  field: r.rateLimitPerMinute,
+                  controlHtml: `<input type="number" min="0" max="60" value="${r.rateLimitPerMinute.effectiveValue}" style="width:76px;" onchange="setOverride('${s.sessionId}','rateLimitPerMinute',Number(this.value))" /><span class="muted">轮/分</span>`,
+                })}
+              </div>
+            </div>
+          </details>
         `;
       } else if (ACTIVE_SESS_SUBTAB === 'express') {
         box.innerHTML = `
@@ -1830,6 +1970,32 @@
     async function saveWakeWords(sessionId) {
       const list = document.getElementById('wake-words-in').value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
       await api('/api/session/update', { sessionId, overrides: { wakeWordList: list } }); await refreshState();
+    }
+    async function saveNaturalTopics(sessionId) {
+      const list = document.getElementById('natural-topics-in').value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+      await api('/api/session/update', { sessionId, overrides: { naturalTopics: list } }); await refreshState();
+    }
+    async function saveAccountDefaults() {
+      const acc = getSelectedAccount(); if (!acc) return;
+      await api('/api/accounts/update', {
+        accountId: acc.accountId,
+        groupDefaults: {
+          participationMode: document.getElementById('def-grp-mode').value,
+          reactionOnMention: document.getElementById('def-grp-react').value === 'true',
+          longText: document.getElementById('def-grp-long').value,
+          visionAutoUnderstand: document.getElementById('def-grp-vision').value === 'true',
+          rateLimitPerMinute: Number(document.getElementById('def-grp-rate').value || 0),
+        },
+        privateDefaults: {
+          reactionOnMention: document.getElementById('def-pri-react').value === 'true',
+          longText: document.getElementById('def-pri-long').value,
+          multiStepReply: document.getElementById('def-pri-multi').value === 'true',
+          visionAutoUnderstand: document.getElementById('def-pri-vision').value === 'true',
+          baseWaitSec: Number(document.getElementById('def-pri-wait').value || 3),
+        },
+      });
+      document.getElementById('acc-defaults-msg').textContent = '✅ 已保存账号默认设置';
+      await refreshState();
     }
     async function addListMember(sessionId, listKey, inputId) {
       const val = document.getElementById(inputId).value.trim(); if (!val) return;

@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import WebSocket from 'ws';
 import type { IncomingMessageEvent } from '../types/protocol.js';
 import type { OutboundMessagePayload, QQAdapter, SendReceipt } from './adapter.js';
@@ -9,6 +11,12 @@ export interface OfficialQQOptions {
   appSecret: string;
   sandboxMode?: boolean;
   autoReconnect?: boolean;
+  mediaCacheDir?: string;
+  maxMediaMb?: number;
+  asrFallback?: (audioPathOrUrl: string) => Promise<string | null>;
+  /** 仅用于本地回环协议测试覆盖官方域名 */
+  apiBaseOverride?: string;
+  tokenUrlOverride?: string;
 }
 
 /**
@@ -35,9 +43,14 @@ export class OfficialQQAdapter implements QQAdapter {
   constructor(private readonly options: OfficialQQOptions) {}
 
   private get apiBase(): string {
+    if (this.options.apiBaseOverride) return this.options.apiBaseOverride.replace(/\/+$/, '');
     return this.options.sandboxMode
       ? 'https://sandbox.api.sgroup.qq.com'
       : 'https://api.sgroup.qq.com';
+  }
+
+  private get tokenUrl(): string {
+    return this.options.tokenUrlOverride || 'https://bots.qq.com/app/getAppAccessToken';
   }
 
   onIncoming(handler: (event: IncomingMessageEvent) => void): void {
@@ -56,7 +69,7 @@ export class OfficialQQAdapter implements QQAdapter {
     if (this.accessToken && Date.now() < this.tokenExpiresAt - 60_000) {
       return this.accessToken;
     }
-    const res = await fetch('https://bots.qq.com/app/getAppAccessToken', {
+    const res = await fetch(this.tokenUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ appId: this.options.appId, clientSecret: this.options.appSecret }),
@@ -156,7 +169,7 @@ export class OfficialQQAdapter implements QQAdapter {
                 resolve({ ok: true, botSelfId: this.botUserId, botNickname: username });
               }
             } else if (payload.op === 0 && (payload.t === 'C2C_MESSAGE_CREATE' || payload.t === 'GROUP_AT_MESSAGE_CREATE')) {
-              this.handleDispatch(payload.t, payload.d ?? {});
+              void this.handleDispatch(payload.t, payload.d ?? {});
             }
           } catch {
             // 忽略异常帧
@@ -204,6 +217,46 @@ export class OfficialQQAdapter implements QQAdapter {
     this.statusHandler?.(false, '已手动断开官方连接');
   }
 
+  private async uploadRichMedia(
+    token: string,
+    channelType: 'private' | 'group',
+    channelId: string,
+    fileType: 1 | 2 | 3,
+    fileDataBase64: string,
+  ): Promise<{ ok: boolean; fileInfo?: string; detail?: string }> {
+    const uploadEndpoint =
+      channelType === 'group'
+        ? `${this.apiBase}/v2/groups/${encodeURIComponent(channelId)}/files`
+        : `${this.apiBase}/v2/users/${encodeURIComponent(channelId)}/files`;
+    const res = await fetch(uploadEndpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `QQBot ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        file_type: fileType,
+        file_data: fileDataBase64,
+        srv_send_msg: false,
+      }),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return { ok: false, detail: `官方富媒体上传失败 (HTTP ${res.status}): ${errText.slice(0, 120)}` };
+    }
+    const data = (await res.json()) as { file_info?: string };
+    if (!data.file_info) return { ok: false, detail: '官方富媒体上传未返回 file_info' };
+    return { ok: true, fileInfo: data.file_info };
+  }
+
+  private resolveMediaBase64(localPath?: string, rawBase64?: string): string | null {
+    if (rawBase64) return rawBase64.replace(/^data:[^;]+;base64,/, '');
+    if (localPath && fs.existsSync(localPath)) {
+      return fs.readFileSync(localPath).toString('base64');
+    }
+    return null;
+  }
+
   async sendMessage(payload: OutboundMessagePayload): Promise<SendReceipt> {
     try {
       const token = await this.ensureAccessToken();
@@ -212,13 +265,38 @@ export class OfficialQQAdapter implements QQAdapter {
           ? `${this.apiBase}/v2/groups/${encodeURIComponent(payload.channelId)}/messages`
           : `${this.apiBase}/v2/users/${encodeURIComponent(payload.channelId)}/messages`;
 
+      // 检测是否需要上传富媒体（1=图片, 2=视频, 3=语音）
+      let mediaFileType: 1 | 2 | 3 | null = null;
+      let mediaB64: string | null = null;
+      if (payload.imageLocalPath || payload.imageBase64) {
+        mediaFileType = 1;
+        mediaB64 = this.resolveMediaBase64(payload.imageLocalPath, payload.imageBase64);
+      } else if (payload.videoLocalPath || payload.videoBase64) {
+        mediaFileType = 2;
+        mediaB64 = this.resolveMediaBase64(payload.videoLocalPath, payload.videoBase64);
+      } else if (payload.voiceLocalPath || payload.voiceBase64) {
+        mediaFileType = 3;
+        mediaB64 = this.resolveMediaBase64(payload.voiceLocalPath, payload.voiceBase64);
+      }
+
       const body: Record<string, unknown> = {
-        content: payload.text,
-        msg_type: payload.useNativeMarkdown ? 2 : 0,
         msg_seq: Math.floor(Math.random() * 10000),
       };
       if (payload.replyToEventId) {
         body.msg_id = payload.replyToEventId;
+      }
+
+      if (mediaFileType && mediaB64) {
+        const up = await this.uploadRichMedia(token, payload.channelType, payload.channelId, mediaFileType, mediaB64);
+        if (!up.ok || !up.fileInfo) {
+          return { accepted: false, status: 'failed', detail: up.detail || '官方富媒体上传失败' };
+        }
+        body.msg_type = 7;
+        body.media = { file_info: up.fileInfo };
+        body.content = payload.text || ' ';
+      } else {
+        body.content = payload.text;
+        body.msg_type = payload.useNativeMarkdown ? 2 : 0;
       }
 
       const res = await fetch(endpoint, {
@@ -244,15 +322,88 @@ export class OfficialQQAdapter implements QQAdapter {
     }
   }
 
-  private handleDispatch(type: string, d: Record<string, unknown>): void {
+  private async cacheOfficialImage(
+    eventId: string,
+    url: string,
+    contentType?: string,
+  ): Promise<{ localPath?: string; mimeType?: string; sizeBytes?: number; oversized?: boolean } | null> {
+    if (!/^https?:\/\//i.test(url) || !this.options.mediaCacheDir) return null;
+    const maxBytes = (this.options.maxMediaMb ?? 16) * 1024 * 1024;
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(12_000) });
+      if (!res.ok) return null;
+      const cl = Number(res.headers.get('content-length') || '0');
+      if (cl > maxBytes) return { sizeBytes: cl, oversized: true };
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length > maxBytes) return { sizeBytes: buf.length, oversized: true };
+      const ct = (contentType || res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim().toLowerCase();
+      const ext = ct.includes('png') ? '.png' : ct.includes('webp') ? '.webp' : ct.includes('gif') ? '.gif' : '.jpg';
+      if (!fs.existsSync(this.options.mediaCacheDir)) fs.mkdirSync(this.options.mediaCacheDir, { recursive: true });
+      const safeId = eventId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+      const outPath = path.join(this.options.mediaCacheDir, `off_${safeId}_${Date.now()}${ext}`);
+      fs.writeFileSync(outPath, buf);
+      return { localPath: outPath, mimeType: ct.startsWith('image/') ? ct : 'image/jpeg', sizeBytes: buf.length };
+    } catch {
+      return null;
+    }
+  }
+
+  private async handleDispatch(type: string, d: Record<string, unknown>): Promise<void> {
     const isGroup = type === 'GROUP_AT_MESSAGE_CREATE';
     const author = (d.author ?? {}) as Record<string, unknown>;
     const senderId = String(isGroup ? (author.member_openid ?? author.id ?? '') : (author.user_openid ?? author.id ?? ''));
     const channelId = isGroup ? String(d.group_openid ?? '') : senderId;
     if (!senderId || !channelId) return;
 
+    const eventId = String(d.id ?? crypto.randomUUID());
+    let mediaType: 'image' | 'voice' | undefined;
+    let mediaDescription: string | undefined;
+    let mediaUrl: string | undefined;
+    let mediaLocalPath: string | undefined;
+    let mediaMimeType: string | undefined;
+    let mediaSizeBytes: number | undefined;
+
+    const attachments = Array.isArray(d.attachments) ? (d.attachments as Array<Record<string, unknown>>) : [];
+    for (const att of attachments) {
+      const ct = String(att.content_type ?? '').toLowerCase();
+      const rawUrl = String(att.url ?? '').trim();
+      const url = rawUrl.startsWith('//') ? `https:${rawUrl}` : rawUrl;
+      const size = typeof att.size === 'number' ? att.size : undefined;
+      if (ct.startsWith('image/') || /\.(png|jpe?g|webp|gif)(\?|$)/i.test(url)) {
+        mediaType = 'image';
+        mediaUrl = url || undefined;
+        mediaSizeBytes = size;
+        const cached = url ? await this.cacheOfficialImage(eventId, url, ct) : null;
+        if (cached) {
+          mediaLocalPath = cached.localPath;
+          mediaMimeType = cached.mimeType;
+          mediaSizeBytes = cached.sizeBytes ?? size;
+        }
+        mediaDescription = cached?.oversized
+          ? `[收到官方图片，但超过 ${this.options.maxMediaMb ?? 16}MiB 上限已跳过]`
+          : `[收到图片：${mediaLocalPath || url || String(att.filename || 'image')}]`;
+        break;
+      } else if (ct.startsWith('audio/') || /\.(silk|amr|wav|mp3|ogg)(\?|$)/i.test(url)) {
+        mediaType = 'voice';
+        mediaUrl = url || undefined;
+        mediaSizeBytes = size;
+        let transcript = '';
+        if (url && this.options.asrFallback) {
+          try {
+            transcript = (await this.options.asrFallback(url)) || '';
+          } catch {
+            // ignore
+          }
+        }
+        mediaDescription = transcript
+          ? `[收到语音条，转写内容：「${transcript}」]`
+          : `[收到语音条${url ? `（链接：${url}）` : ''}，未获取到转写]`;
+        break;
+      }
+    }
+
     this.incomingHandler?.({
-      eventId: String(d.id ?? crypto.randomUUID()),
+      eventId,
       accountId: this.options.accountId,
       adapterKind: 'official-sdk',
       channelType: isGroup ? 'group' : 'private',
@@ -263,6 +414,12 @@ export class OfficialQQAdapter implements QQAdapter {
       text: String(d.content ?? '').trim(),
       mentionsBot: isGroup, // 官方 GROUP_AT_MESSAGE_CREATE 天生带 @
       repliesToBot: false,
+      mediaType,
+      mediaSizeBytes,
+      mediaDescription,
+      mediaUrl,
+      mediaLocalPath,
+      mediaMimeType,
       timestamp: d.timestamp ? Date.parse(String(d.timestamp)) || Date.now() : Date.now(),
     });
   }

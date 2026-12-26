@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { promisify } from 'node:util';
 import type {
@@ -20,7 +21,10 @@ interface PendingRpc {
 interface ActiveTurnWaiter {
   resolve: (result: HostTurnResult) => void;
   textChunks: string[];
+  streamedSteps: Set<string>;
+  onIntermediateStep?: (text: string) => void;
   turnId: string;
+  sessionKey: string;
 }
 
 /**
@@ -39,12 +43,13 @@ export class CodexAppServerDriver implements HostDriver {
     runtimeKind: 'persistent',
     supportsIntermediateSteps: true,
     supportsNativeCancel: true,
-    supportsNativeMultimodal: false,
+    supportsNativeMultimodal: true,
     toolExecutionMode: 'host-mcp',
-    notes: '常驻 stdio JSON-RPC 连接本机 codex app-server，按 QQ 通道独立 thread/start 与 thread/resume，支持原生 turn/interrupt。',
+    notes: '常驻 stdio JSON-RPC 连接本机 codex app-server，按 QQ 通道独立 thread/start 与 thread/resume，支持原生本地图片多模态与 turn/interrupt。',
   };
 
   private command: string;
+  private args: string[];
   private cwd: string;
   private proc: ChildProcessWithoutNullStreams | null = null;
   private initialized = false;
@@ -54,9 +59,11 @@ export class CodexAppServerDriver implements HostDriver {
   private readonly pendingRpc = new Map<number, PendingRpc>();
   private readonly threadMap = new Map<string, string>();
   private readonly activeTurns = new Map<string, ActiveTurnWaiter>();
+  private readonly sessionActiveTurnId = new Map<string, string>();
 
-  constructor(options: { command?: string; cwd?: string } = {}) {
+  constructor(options: { command?: string; args?: string[]; cwd?: string } = {}) {
     this.command = options.command || 'codex';
+    this.args = options.args ?? ['app-server'];
     this.cwd = options.cwd || process.cwd();
   }
 
@@ -115,16 +122,19 @@ export class CodexAppServerDriver implements HostDriver {
     if (this.proc && this.initialized) return;
 
     const isWin = process.platform === 'win32';
-    const child = isWin
-      ? spawn('cmd.exe', ['/c', this.command, 'app-server'], {
-          cwd: this.cwd,
-          stdio: ['pipe', 'pipe', 'pipe'],
-          windowsHide: true,
-        })
-      : spawn(this.command, ['app-server'], {
-          cwd: this.cwd,
-          stdio: ['pipe', 'pipe', 'pipe'],
-        });
+    const isDirectNode = this.command === process.execPath || this.command === 'node';
+    const child =
+      isWin && !isDirectNode
+        ? spawn('cmd.exe', ['/c', this.command, ...this.args], {
+            cwd: this.cwd,
+            stdio: ['pipe', 'pipe', 'pipe'],
+            windowsHide: true,
+          })
+        : spawn(this.command, this.args, {
+            cwd: this.cwd,
+            stdio: ['pipe', 'pipe', 'pipe'],
+            windowsHide: true,
+          });
 
     this.proc = child;
     child.stdout.on('data', (chunk: Buffer) => this.handleStdout(chunk.toString('utf8')));
@@ -200,15 +210,30 @@ export class CodexAppServerDriver implements HostDriver {
     if (method === 'item/agentMessage/delta' && typeof params.delta === 'string') {
       const waiter = turnId ? this.activeTurns.get(turnId) : Array.from(this.activeTurns.values())[0];
       waiter?.textChunks.push(params.delta);
+    } else if (method === 'item/completed') {
+      const waiter = turnId ? this.activeTurns.get(turnId) : Array.from(this.activeTurns.values())[0];
+      const item = (params.item ?? {}) as { type?: string; text?: string };
+      if (waiter && item.type === 'agentMessage' && typeof item.text === 'string' && item.text.trim()) {
+        const clean = item.text.trim();
+        if (waiter.onIntermediateStep && !waiter.streamedSteps.has(clean)) {
+          waiter.streamedSteps.add(clean);
+          waiter.onIntermediateStep(clean);
+        }
+      }
     } else if (method === 'turn/completed') {
       const waiter = turnId ? this.activeTurns.get(turnId) : Array.from(this.activeTurns.values())[0];
       if (!waiter) return;
       this.activeTurns.delete(waiter.turnId);
+      if (this.sessionActiveTurnId.get(waiter.sessionKey) === waiter.turnId) {
+        this.sessionActiveTurnId.delete(waiter.sessionKey);
+      }
       const status = String((params.turn as { status?: string } | undefined)?.status ?? params.status ?? 'completed');
+      const fullText = waiter.textChunks.join('').trim();
+      const replyText = fullText && !waiter.streamedSteps.has(fullText) ? fullText : undefined;
       waiter.resolve({
         turnId: waiter.turnId,
         status: status === 'completed' ? 'completed' : status === 'interrupted' ? 'cancelled' : 'failed',
-        replyText: waiter.textChunks.join('').trim() || undefined,
+        replyText,
       });
     }
   }
@@ -263,6 +288,12 @@ export class CodexAppServerDriver implements HostDriver {
     }
   }
 
+  async cancelSessionTurn(sessionKey: string): Promise<boolean> {
+    const activeTurnId = this.sessionActiveTurnId.get(sessionKey);
+    if (!activeTurnId) return false;
+    return this.cancelTurn(activeTurnId);
+  }
+
   async runTurn(input: HostTurnInput): Promise<HostTurnResult> {
     const fallbackTurnId = `codex_${crypto.randomBytes(4).toString('hex')}`;
     try {
@@ -274,21 +305,35 @@ export class CodexAppServerDriver implements HostDriver {
         : input.speakerDisplayName;
       const userPrompt = input.messages.map((m) => `${speakerLabel}：${m.text}`).join('\n');
 
+      const turnInput: Array<Record<string, unknown>> = [{ type: 'text', text: userPrompt }];
+      for (const img of (input.images ?? []).slice(0, 4)) {
+        if (img.localPath && fs.existsSync(img.localPath)) {
+          turnInput.push({ type: 'localImage', path: img.localPath });
+        }
+      }
+
       const startRes = await this.rpcCall('turn/start', {
         threadId,
-        input: [{ type: 'text', text: userPrompt }],
+        input: turnInput,
       });
       const turnId = String((startRes.turn as { id?: string } | undefined)?.id ?? fallbackTurnId);
+      this.sessionActiveTurnId.set(input.sessionKey, turnId);
 
       return await new Promise<HostTurnResult>((resolve) => {
         const timeout = setTimeout(() => {
           this.activeTurns.delete(turnId);
+          if (this.sessionActiveTurnId.get(input.sessionKey) === turnId) {
+            this.sessionActiveTurnId.delete(input.sessionKey);
+          }
           resolve({ turnId, status: 'failed', error: 'Codex turn/completed 等待超时' });
-        }, 60_000);
+        }, 120_000);
 
         this.activeTurns.set(turnId, {
           turnId,
+          sessionKey: input.sessionKey,
           textChunks: [],
+          streamedSteps: new Set(),
+          onIntermediateStep: input.allowIntermediateSteps ? input.onIntermediateStep : undefined,
           resolve: (res) => {
             clearTimeout(timeout);
             resolve(res);
