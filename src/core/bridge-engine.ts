@@ -1000,21 +1000,39 @@ export class DSSQQBridgeEngine {
     let triggerReason = '私聊直接回应';
     if (!triggered) {
       const tr = resolved.triggers.effectiveValue;
+      const textHit = this.matchTextAtOrWakeWord(input.text, simAcc, resolved);
       if (input.mentionsBot && tr.atBot) {
         triggered = true;
         triggerReason = '@ 机器人触发';
       } else if (input.repliesToBot && tr.replyBot) {
         triggered = true;
         triggerReason = '回复机器人触发';
-      } else if (tr.wakeWords && resolved.wakeWordList.effectiveValue.some((w) => w && input.text.trim().startsWith(w))) {
+      } else if (textHit) {
         triggered = true;
-        triggerReason = '句首唤醒词触发';
+        triggerReason = textHit;
       } else if (isOwner && input.hasSameGroupQuote && /画|视频|生图/.test(input.text)) {
         triggered = true;
         triggerReason = '本人引用本群原文发起创作（免点名）';
       } else if (input.inFollowUpWindow && (mode === 'continuous' || mode === 'natural')) {
         triggered = true;
         triggerReason = '同一人处于连续交流跟聊窗口内';
+      } else if (mode === 'natural' && input.text.trim()) {
+        const topics = (resolved.naturalTopics.effectiveValue ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean);
+        const lower = input.text.trim().toLowerCase();
+        const hitTopic = topics.length > 0 ? topics.find((t) => lower.includes(t)) : undefined;
+        const hitCue =
+          topics.length === 0 &&
+          input.text.trim().length > 1 &&
+          /[？?吗呢吧嘛呀啊哈草笑死乐绝了救命呜呜！!~]|hhh|大家|觉得|推荐|怎么|为什么|手滑|真假|有没有|看看|出来|一起|刚才|今天|晚上/i.test(
+            input.text,
+          );
+        if (hitTopic) {
+          triggered = true;
+          triggerReason = `自然参与命中关注话题词「${hitTopic}」（冷却外放行）`;
+        } else if (hitCue) {
+          triggered = true;
+          triggerReason = '自然参与命中群聊互动语气（冷却外放行，Agent 可自主选 [保持安静]）';
+        }
       }
     }
 
@@ -2556,7 +2574,7 @@ export class DSSQQBridgeEngine {
       }
     }
 
-    const triggerCheck = this.checkTrigger(event, sess, resolved, isOwner);
+    const triggerCheck = this.checkTrigger(event, acc, sess, resolved, isOwner);
     let triggeredByNatural = false;
     if (!triggerCheck.triggered) {
       const hasNaturalContent = Boolean(event.text.trim() || event.mediaDescription?.trim());
@@ -3608,8 +3626,39 @@ export class DSSQQBridgeEngine {
     return acc.ownerBindings[channelId] === senderId || acc.ownerBindings.private === senderId;
   }
 
+  /** 统一匹配纯文本句首 `@机器人名`（手打 @ 未选弹窗时）及句首唤醒词（自动剥离句首 @/＠ 并忽略大小写） */
+  private matchTextAtOrWakeWord(
+    text: string,
+    acc: AccountConfig,
+    resolved: ResolvedSessionPreferences,
+  ): string | null {
+    const trimmed = text.trim();
+    if (!trimmed) return null;
+    const triggers = resolved.triggers.effectiveValue;
+    const hasLeadingAt = /^[@＠]/.test(trimmed);
+    const stripped = trimmed.replace(/^[@＠\s]+/, '');
+    const strippedLower = stripped.toLowerCase();
+
+    if (hasLeadingAt && triggers.atBot && acc.botDisplayName?.trim()) {
+      const botName = acc.botDisplayName.trim();
+      if (strippedLower.startsWith(botName.toLowerCase())) {
+        return `文本 @机器人名「${botName}」触发`;
+      }
+    }
+
+    if (triggers.wakeWords) {
+      const wakeList = resolved.wakeWordList.effectiveValue;
+      const matchedWake = wakeList.find((w) => w && w.trim() && strippedLower.startsWith(w.trim().toLowerCase()));
+      if (matchedWake) {
+        return hasLeadingAt ? `文本 @唤醒词「${matchedWake}」触发` : `句首唤醒词「${matchedWake}」触发`;
+      }
+    }
+    return null;
+  }
+
   private checkTrigger(
     event: IncomingMessageEvent,
+    acc: AccountConfig,
     sess: SessionConfig,
     resolved: ResolvedSessionPreferences,
     isOwner: boolean,
@@ -3630,13 +3679,9 @@ export class DSSQQBridgeEngine {
       return { triggered: true, reason: '空 @ 后的同一人补句命中' };
     }
 
-    if (triggers.wakeWords) {
-      const wakeList = resolved.wakeWordList.effectiveValue;
-      const trimmed = event.text.trim();
-      const matchedWake = wakeList.find((w) => w && trimmed.startsWith(w));
-      if (matchedWake) {
-        return { triggered: true, reason: `句首唤醒词「${matchedWake}」触发` };
-      }
+    const textHit = this.matchTextAtOrWakeWord(event.text, acc, resolved);
+    if (textHit) {
+      return { triggered: true, reason: textHit };
     }
 
     // 本人引用本群文字明确要求创作可免点名

@@ -2072,6 +2072,19 @@ test('NapCat voice_msg_to_text 语音转写 + 同群近期上下文透传 + 自�
     assert.equal(sentToQQ.length, 1);
     assert.ok(sentToQQ[0].text.includes('尾巴扫到键'));
 
+    // 3) 规则模拟与真实接话均支持纯文本手打「@蒂普茜柯 挺好的捏」（即使未勾 @机器人 复选框也命中）
+    const simAtText = engine.simulateRule({
+      sessionId: sess.sessionId,
+      senderRole: 'friend',
+      text: '@蒂普茜柯 挺好的捏',
+      mentionsBot: false,
+      repliesToBot: false,
+      inFollowUpWindow: false,
+      hasSameGroupQuote: false,
+    });
+    assert.equal(simAtText.bridgeDecision.allowed, true);
+    assert.ok(simAtText.bridgeDecision.reason.includes('蒂普茜柯'));
+
     await engine.disconnectAccountAdapter(acc.accountId);
   } finally {
     for (const c of obServer.clients) c.terminate();
