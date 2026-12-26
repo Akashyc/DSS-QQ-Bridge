@@ -2961,7 +2961,7 @@ export class DSSQQBridgeEngine {
       allowIntermediateSteps: resolved.multiStepReply.effectiveValue,
       onIntermediateStep: (transitionText) => {
         if (!transitionText.trim()) return;
-        if (isNaturalChimeIn && isSilentMarker(transitionText)) return;
+        if (isSilentMarker(transitionText)) return;
         const parsed = this.extractAndStripLocalMediaLinks(transitionText);
         for (const item of parsed.extractedMedia) turnExtractedMedia.push(item);
         if (!parsed.cleanedText) return;
@@ -3021,9 +3021,9 @@ export class DSSQQBridgeEngine {
       this.persistState();
     }
 
-    if (turnResult.status !== 'completed' || turnResult.staySilent || (isNaturalChimeIn && turnResult.replyText && isSilentMarker(turnResult.replyText))) {
-      const choseSilent = Boolean(isNaturalChimeIn && turnResult.replyText && isSilentMarker(turnResult.replyText));
-      const errMsg = choseSilent ? '自然参与判断本句无需打扰，已保持安静' : turnResult.error || '本轮未产出回复';
+    if (turnResult.status !== 'completed' || turnResult.staySilent || (turnResult.replyText && isSilentMarker(turnResult.replyText))) {
+      const choseSilent = Boolean(turnResult.staySilent || (turnResult.replyText && isSilentMarker(turnResult.replyText)));
+      const errMsg = choseSilent ? '模型判断本句无需打扰，已保持安静' : turnResult.error || '本轮未产出回复';
       this.pushDiagnostic({
         accountId: acc.accountId,
         sessionId: sess.sessionId,
@@ -3468,16 +3468,20 @@ export class DSSQQBridgeEngine {
     const topics = (resolved.naturalTopics.effectiveValue ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean);
     const matchedTopic = topics.length > 0 ? topics.find((t) => content.toLowerCase().includes(t)) : undefined;
 
-    // 1. 读空气避让：群友正在互相 @ 或一对一回复别人时，默认不抢话（除非明确命中了关注话题词）
+    // 1. 读空气避让：群友正在互相 @、回复别人，或明显在称呼群主/管理/老大等第三方时，默认不抢话（除非明确命中了关注话题词）
+    const accForNat = this.accounts.get(sess.accountId);
+    const addressingOther = accForNat
+      ? this.isAddressingThirdParty(event, accForNat, resolved)
+      : Boolean(event.mentionsOtherUser || event.repliesToOtherUser);
     if (
       resolved.naturalAvoidPeerChat.effectiveValue &&
-      (event.mentionsOtherUser || event.repliesToOtherUser) &&
+      addressingOther &&
       !matchedTopic
     ) {
       return {
         triggered: false,
         avoidedPeer: true,
-        reason: '群友正在互相 @ 或一对一回复，自动避让不抢话（已收进上下文）',
+        reason: '群友正在互相 @、一对一回复或称呼其他群友/群主，自动避让不抢话（已收进上下文）',
       };
     }
 
@@ -3605,8 +3609,11 @@ export class DSSQQBridgeEngine {
       await new Promise((r) => setTimeout(r, retryWaitMs));
       adapter = this.liveAdapters.get(acc.accountId);
     }
-    // 强制按当前会话表情策略过滤 QQ 官方小黄脸标记（如仅自定义表情库 / 关闭表情）
+    // 兜底硬拦：绝不把静默控制标记（[保持安静] / SILENT / NO_REPLY）原样发到 QQ
     let finalText = text;
+    if (/^[\s\[【]*(?:保持安静|SILENT|NO_REPLY)[\]】\s。！!.]*$/i.test(finalText.trim())) {
+      return;
+    }
     const sessForFilter = this.sessions.get(sessionId);
     if (sessForFilter) {
       const drvForFilter = this.drivers.get(sessForFilter.driverId || acc.driverId) ?? this.drivers.get(acc.driverId);
@@ -3918,17 +3925,40 @@ export class DSSQQBridgeEngine {
       return { triggered: true, reason: '本人引用本群原文发起创作（免点名）' };
     }
 
-    // 连续交流跟聊窗口（仅限刚刚得到回复的同一人）
+    // 连续交流跟聊窗口（仅限刚刚得到回复的同一人；若对方明显转去 @ 别人、回复别人或称呼群主/老大等第三方，立刻避让不抢话）
     const mode = resolved.participationMode.effectiveValue;
     if (mode === 'continuous' || mode === 'natural') {
       const follow = this.followUps.get(sess.sessionId);
       if (follow && follow.speakerId === event.senderId && follow.expiresAt > Date.now() && follow.remainingTurns > 0) {
+        if (this.isAddressingThirdParty(event, acc, resolved)) {
+          return { triggered: false, reason: '对方正在 @/回复其他人或称呼第三方（如老大/群主），跟聊窗口自动避让' };
+        }
         follow.remainingTurns -= 1;
         return { triggered: true, reason: `连续交流跟聊窗口命中（剩余 ${follow.remainingTurns} 轮）` };
       }
     }
 
     return { triggered: false, reason: '群聊未命中 @、回复、唤醒词或本人跟聊窗口' };
+  }
+
+  private isAddressingThirdParty(
+    event: IncomingMessageEvent,
+    acc: AccountConfig,
+    resolved: ResolvedSessionPreferences,
+  ): boolean {
+    if (event.mentionsBot || event.repliesToBot) return false;
+    if (event.mentionsOtherUser || event.repliesToOtherUser) return true;
+    const text = (event.text || '').trim();
+    if (!text) return false;
+    // 若明确点了机器人的名字或唤醒词，不算第三方
+    if (this.matchTextAtOrWakeWord(text, acc, resolved)) return false;
+    // 文本里手打 @其他人（例如 "@爀曦hylight. ..."）
+    if (/^@[^\s@]{1,24}/.test(text)) return true;
+    // 明显在称呼群主 / 管理 / 老大 / 大佬等第三方角色（且不在机器人唤醒词里）
+    if (/(?:不好意思|抱歉|谢谢|感谢|问下|请教|辛苦|收到|好的|明白|对不起|打扰了?)\s*(?:老大|群主|管理(?:员)?|大佬|版主|群管)|(?:^|[，,。！？!\s])(?:老大|群主|管理员|群管)(?:[，,。！？!~\s]|$)/.test(text)) {
+      return true;
+    }
+    return false;
   }
 
   private isInDndWindow(startHHMM: string, endHHMM: string): boolean {
