@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -288,6 +289,35 @@ export function createBridgeHttpServer(engine: DSSQQBridgeEngine) {
           }
         }
         return sendJson(res, 200, { ok: true, affected, state: engine.getSnapshot() });
+      }
+
+      if (method === 'POST' && pathname === '/api/stickers/auto-group') {
+        const body = await readJsonBody<{ scope?: 'default-only' | 'all' }>(req);
+        const resGroup = engine.autoGroupStickers(body.scope === 'all' ? 'all' : 'default-only');
+        return sendJson(res, 200, { ...resGroup, state: engine.getSnapshot() });
+      }
+
+      if (method === 'POST' && pathname === '/api/stickers/open-folder') {
+        const dir = engine.getStickersDir();
+        try {
+          if (process.platform === 'win32') {
+            const child = spawn('explorer.exe', [dir], { detached: true, stdio: 'ignore' });
+            child.unref();
+          } else if (process.platform === 'darwin') {
+            const child = spawn('open', [dir], { detached: true, stdio: 'ignore' });
+            child.unref();
+          } else {
+            const child = spawn('xdg-open', [dir], { detached: true, stdio: 'ignore' });
+            child.unref();
+          }
+          return sendJson(res, 200, { ok: true, path: dir, detail: `已打开表情库文件夹：${dir}` });
+        } catch (err) {
+          return sendJson(res, 500, {
+            ok: false,
+            path: dir,
+            detail: `打开文件夹失败：${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
       }
 
       if (method === 'POST' && pathname === '/api/account/disconnect') {

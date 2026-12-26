@@ -1539,3 +1539,218 @@ test('本机表情包文件夹批量导入 + 多图 Buffer 批量导入 + QQ收�
   }
 });
 
+test('语音/图片自动闭环兜底（防漏发+路径脱敏+去重）与表情包智能自动分组', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const http = await import('node:http');
+  const { WebSocketServer } = await import('ws');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dss-qq-auto-media-'));
+  const wav1 = path.join(tmpDir, 'DSS-voice-1.wav');
+  const wav2 = path.join(tmpDir, 'DSS-voice-2.wav');
+  const wav3 = path.join(tmpDir, 'DSS-voice-3.wav');
+  fs.writeFileSync(wav1, Buffer.from('RIFF....WAVEfmt test1'));
+  fs.writeFileSync(wav2, Buffer.from('RIFF....WAVEfmt test2'));
+  fs.writeFileSync(wav3, Buffer.from('RIFF....WAVEfmt test3'));
+
+  const sentPayloads: Array<{ action: string; message: Array<{ type: string; data: Record<string, unknown> }> }> = [];
+  const obServer = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await new Promise<void>((resolve) => obServer.once('listening', () => resolve()));
+  const obPort = (obServer.address() as { port: number }).port;
+  obServer.on('connection', (ws) => {
+    ws.on('message', (raw) => {
+      const req = JSON.parse(raw.toString()) as {
+        action: string;
+        params?: { message?: Array<{ type: string; data: Record<string, unknown> }> };
+        echo?: string;
+      };
+      if (req.action === 'get_login_info') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: { user_id: 300000001, nickname: '蒂普茜柯' }, echo: req.echo }));
+      } else if (req.action === 'send_group_msg' || req.action === 'send_private_msg') {
+        sentPayloads.push({ action: req.action, message: req.params?.message || [] });
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 9000 + sentPayloads.length }, echo: req.echo }));
+      } else {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: [], echo: req.echo }));
+      }
+    });
+  });
+
+  let turnIdx = 0;
+  const dshServer = http.createServer(async (req, res) => {
+    const url = req.url || '';
+    if (req.method === 'GET' && url === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, sessionControllerReady: true }));
+      return;
+    }
+    if (req.method === 'POST' && url === '/sessions') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, hostSessionId: 'dsh_sess_auto', title: 'QQ测试' }));
+      return;
+    }
+    if (req.method === 'POST' && url.includes('/turn-stream')) {
+      turnIdx++;
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      if (turnIdx === 1) {
+        // 场景1：Low 思考漏掉 qq_send_voice 也未在正文贴链接，但 dsh-connector 拾取到了 wav1
+        res.write(
+          `data: ${JSON.stringify({
+            type: 'done',
+            replyText: '阿尼姆斯，我刚才说的话已经合成好啦。',
+            mediaFiles: [{ kind: 'voice', localPath: wav1 }],
+          })}\n\n`,
+        );
+      } else if (turnIdx === 2) {
+        // 场景2：Agent 把本机路径贴进回复文本 -> 剥离路径防泄露 + 自动发真语音条
+        const posixWav2 = wav2.replace(/\\/g, '/');
+        res.write(
+          `data: ${JSON.stringify({
+            type: 'done',
+            replyText: `查到了，刚才的语音在这里。\n\n[刚才的语音文件](<${posixWav2}>)`,
+          })}\n\n`,
+        );
+      } else {
+        // 场景3：Agent 已自己调 qq_send_voice 发过 wav3，同时 dsh-connector 又拾取到 wav3 -> 自动去重绝不发双份
+        res.write(
+          `data: ${JSON.stringify({
+            type: 'done',
+            replyText: '这条我已经自己发过语音啦。',
+            mediaFiles: [{ kind: 'voice', localPath: wav3 }],
+          })}\n\n`,
+        );
+      }
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((resolve) => dshServer.listen(0, '127.0.0.1', () => resolve()));
+  const dshPort = (dshServer.address() as { port: number }).port;
+
+  try {
+    const engine = new DSSQQBridgeEngine({ stateFilePath: path.join(tmpDir, 'state.json'), pacingTimeScale: 0 });
+    engine.updateRealDriverConfig('dshConnector', { endpointUrl: `http://127.0.0.1:${dshPort}` });
+    const acc = engine.addAccount({
+      remark: '语音闭环号',
+      adapterKind: 'onebot-v11',
+      botSelfId: '300000001',
+      botDisplayName: '蒂普茜柯',
+      driverId: 'dsh-desktop-connector',
+      workspaceDir: tmpDir,
+      agentName: 'Default-Agent',
+      soulId: null,
+    });
+    await engine.connectExternalOneBot({
+      accountId: acc.accountId,
+      wsUrl: `ws://127.0.0.1:${obPort}`,
+      expectedBotId: '300000001',
+      mediaDeliveryMode: 'upload-base64',
+      autoReconnect: false,
+    });
+    engine.setOwnerBinding(acc.accountId, 'private', '100000001', '阿尼姆斯');
+    const sess = engine.createManualSession({
+      accountId: acc.accountId,
+      channelType: 'group',
+      channelId: '200000001',
+      name: '闭环测试群',
+    })!;
+    engine.updateSession(sess.sessionId, {
+      open: true,
+      overrides: { voiceReply: 'short-auto' },
+    });
+
+    // 1) Low 思考忘发 qq_send_voice -> 自动从 mediaFiles 补发语音条
+    await engine.ingestMessage({
+      eventId: 'ev_auto_1',
+      accountId: acc.accountId,
+      adapterKind: 'onebot-v11',
+      channelType: 'group',
+      channelId: '200000001',
+      channelName: '闭环测试群',
+      senderId: '100000001',
+      senderName: '测试用户',
+      text: '说句话听听',
+      mentionsBot: true,
+      repliesToBot: false,
+      timestamp: Date.now(),
+    });
+    const voiceMsgs1 = sentPayloads.filter((p) => p.message.some((seg) => seg.type === 'record'));
+    assert.equal(voiceMsgs1.length, 1);
+
+    // 2) 正文贴了本地 WAV 链接 -> 路径被彻底脱敏不出现在群聊文字里，同时自动补发真语音条
+    sentPayloads.length = 0;
+    await engine.ingestMessage({
+      eventId: 'ev_auto_2',
+      accountId: acc.accountId,
+      adapterKind: 'onebot-v11',
+      channelType: 'group',
+      channelId: '200000001',
+      channelName: '闭环测试群',
+      senderId: '100000001',
+      senderName: '测试用户',
+      text: '再发一次',
+      mentionsBot: true,
+      repliesToBot: false,
+      timestamp: Date.now(),
+    });
+    const textMsgs2 = sentPayloads
+      .flatMap((p) => p.message)
+      .filter((seg) => seg.type === 'text')
+      .map((seg) => String(seg.data.text || ''))
+      .join('\n');
+    assert.ok(textMsgs2.includes('查到了，刚才的语音在这里。'));
+    assert.equal(textMsgs2.includes('DSS-voice-2.wav'), false);
+    assert.equal(textMsgs2.includes(':/'), false);
+    const voiceMsgs2 = sentPayloads.filter((p) => p.message.some((seg) => seg.type === 'record'));
+    assert.equal(voiceMsgs2.length, 1);
+
+    // 3) Agent 自己先调 qq_send_voice 发过 wav3 -> 回合结束自动兜底命中去重，绝不发重复第二条
+    sentPayloads.length = 0;
+    const manualRes = await engine.sendToolMediaToSession({ sessionId: sess.sessionId, kind: 'voice', filePath: wav3 });
+    assert.equal(manualRes.ok, true);
+    await engine.ingestMessage({
+      eventId: 'ev_auto_3',
+      accountId: acc.accountId,
+      adapterKind: 'onebot-v11',
+      channelType: 'group',
+      channelId: '200000001',
+      channelName: '闭环测试群',
+      senderId: '100000001',
+      senderName: '测试用户',
+      text: '确认不重发',
+      mentionsBot: true,
+      repliesToBot: false,
+      timestamp: Date.now(),
+    });
+    const voiceMsgs3 = sentPayloads.filter((p) => p.message.some((seg) => seg.type === 'record'));
+    assert.equal(voiceMsgs3.length, 1);
+
+    // 4) 表情包智能自动分组 & 表情库文件夹路径
+    assert.equal(engine.inferStickerEmotion('10N01_猫猫搓手'), '可爱/贴贴');
+    assert.equal(engine.inferStickerEmotion('10N08_迫击炮猫'), '生气/硬核');
+    assert.equal(engine.inferStickerEmotion('11N06_小问号'), '疑惑/问号');
+    assert.equal(engine.inferStickerEmotion('11N09_头疼'), '无语/头疼');
+    assert.equal(engine.inferStickerEmotion('11N08_拉炮'), '开心/庆祝');
+    assert.equal(engine.inferStickerEmotion('11N12_猫吃饺子'), '吃瓜/吃喝');
+
+    engine.addSticker({ name: '10N08_迫击炮猫', character: '自定义', emotion: '日常', tags: ['日常'], emojiPreview: '🖼️' });
+    engine.addSticker({ name: '11N05_被窝哈哈', character: '自定义', emotion: '日常', tags: ['日常'], emojiPreview: '🖼️' });
+    const grpRes = engine.autoGroupStickers('default-only');
+    assert.equal(grpRes.ok, true);
+    assert.equal(grpRes.updated, 2);
+    assert.equal(engine.searchStickers('迫击炮猫')[0].emotion, '生气/硬核');
+    assert.equal(engine.searchStickers('被窝哈哈')[0].emotion, '开心/庆祝');
+    assert.ok(fs.existsSync(engine.getStickersDir()));
+
+    await engine.disconnectAccountAdapter(acc.accountId);
+  } finally {
+    for (const c of obServer.clients) c.terminate();
+    obServer.close();
+    dshServer.closeAllConnections?.();
+    dshServer.close();
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+

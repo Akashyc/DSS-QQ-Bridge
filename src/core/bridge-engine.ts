@@ -93,6 +93,8 @@ export class DSSQQBridgeEngine {
   private readonly followUps = new Map<string, FollowUpState>();
   private readonly rateBuckets = new Map<string, number[]>();
   private readonly recentSessionImages = new Map<string, Array<{ url?: string; file?: string; timestamp: number }>>();
+  /** 近 5 分钟已通过 MCP/兜底发送过的本机媒体路径，防重复发两条语音/图片 */
+  private readonly recentMediaSent = new Map<string, number>();
   private readonly stickersDir: string;
   private readonly liveStream: LiveStreamItem[] = [];
   private readonly diagnostics: DiagnosticRecord[] = [];
@@ -1213,14 +1215,15 @@ export class DSSQQBridgeEngine {
 
       const baseName = path.basename(f.filename, ext).trim() || id;
       const folderTag = f.subfolder?.trim() || '';
-      const emotion = params.defaultEmotion?.trim() || folderTag || '日常';
+      const cleanLabel = this.extractStickerCleanLabel(baseName);
+      const emotion = params.defaultEmotion?.trim() || this.inferStickerEmotion(baseName, folderTag);
       const character = params.defaultCharacter?.trim() || '自定义';
       this.stickers.push({
         id,
         name: baseName,
         character,
         emotion,
-        tags: Array.from(new Set([baseName, emotion, folderTag].filter(Boolean))),
+        tags: Array.from(new Set([baseName, cleanLabel, emotion, folderTag].filter(Boolean))),
         emojiPreview: '🖼️',
         filePath: savedPath,
         createdAt: Date.now(),
@@ -1317,14 +1320,15 @@ export class DSSQQBridgeEngine {
         fs.writeFileSync(savedPath, buf);
 
         const baseName = path.basename(item.fullPath, ext).trim() || id;
-        const emotion = params.defaultEmotion?.trim() || item.subfolder || '日常';
+        const cleanLabel = this.extractStickerCleanLabel(baseName);
+        const emotion = params.defaultEmotion?.trim() || this.inferStickerEmotion(baseName, item.subfolder);
         const character = params.defaultCharacter?.trim() || '自定义';
         this.stickers.push({
           id,
           name: baseName,
           character,
           emotion,
-          tags: Array.from(new Set([baseName, emotion, item.subfolder].filter(Boolean))),
+          tags: Array.from(new Set([baseName, cleanLabel, emotion, item.subfolder].filter(Boolean))),
           emojiPreview: '🖼️',
           filePath: savedPath,
           createdAt: Date.now(),
@@ -1343,6 +1347,131 @@ export class DSSQQBridgeEngine {
       skippedDup,
       skippedInvalid,
       detail: `已扫描「${cleanDir}」：新增 ${added} 张${skippedDup ? `，去重跳过 ${skippedDup} 张` : ''}${skippedInvalid ? `，忽略超限/损坏 ${skippedInvalid} 张` : ''}`,
+    };
+  }
+
+  /** 返回本机表情包存储目录绝对路径（不存在则自动创建） */
+  getStickersDir(): string {
+    fs.mkdirSync(this.stickersDir, { recursive: true });
+    return path.resolve(this.stickersDir);
+  }
+
+  /** 剥离类似 "10N01_" / "001-" 的编号前缀，提炼更干净的表情含义标签 */
+  private extractStickerCleanLabel(name: string): string {
+    return name.replace(/^[0-9A-Za-z]{1,8}[_\-\s]+/, '').trim() || name.trim();
+  }
+
+  /** 按子文件夹名 + 文件名/标签语义关键词自动推断表情包分组（100% 本地即时） */
+  inferStickerEmotion(name: string, subfolder?: string, extraTags?: string[]): string {
+    const genericFolders = new Set([
+      '',
+      '日常',
+      '表情',
+      '表情包',
+      '自定义',
+      '未分类',
+      '默认',
+      '全部',
+      '新建文件夹',
+      '下载',
+      '图片',
+      'sticker',
+      'stickers',
+      'emoji',
+      'emojis',
+      'images',
+      'img',
+      'pics',
+      'downloads',
+      'default',
+      'all',
+    ]);
+    const cleanFolder = (subfolder || '').trim();
+    if (cleanFolder && !genericFolders.has(cleanFolder.toLowerCase()) && !/^\d+$/.test(cleanFolder)) {
+      return cleanFolder;
+    }
+
+    const text = [name, this.extractStickerCleanLabel(name), ...(extraTags || [])].join(' ').toLowerCase();
+    const rules: Array<{ group: string; re: RegExp }> = [
+      {
+        group: '生气/硬核',
+        re: /生气|发火|暴躁|气死|气哭|怒|上膛|迫击炮|大炮|开炮|火炮|炮轰|开火|核平|爆炸|炸|禁止|警告|拿刀|持刀|刀|砍|枪|拳|打你|敲打|砸烂|揍|滚|退下|闭嘴|抓狂|哼|凶|盯着|watching|盯|黑化|杀|灭|审判|逮捕|处决|制裁|愤怒|angry|mad/i,
+      },
+      {
+        group: '委屈/伤心',
+        re: /委屈|大哭|爆哭|哭|泪|呜呜|难过|伤心|心碎|悲伤|惨|可怜|求安慰|抱抱|emo|沮丧|失落|心痛|破防|抽泣|打喷嚏|感冒|生病|发烧|发抖|好冷|孤单|寂寞|求求|呜|cry|sad/i,
+      },
+      {
+        group: '疑惑/问号',
+        re: /问号|怎么个事|什么情况|大调查|调查|疑惑|迷惑|懵|愣|啥|啊这|为什么|思考|沉思|琢磨|研究|奇怪|不对劲|怀疑|审视|不懂|看不懂|摸不着头脑|什么|嗯\?|what|huh|\?/i,
+      },
+      {
+        group: '无语/头疼',
+        re: /头疼|头痛|无语|汗|擦汗|裂开|砸晕|晕|窒息|麻了|寄|摆烂|躺平|生无可恋|叹气|救命|累|困|睡觉|打哈欠|熬夜|下班|不想动|邪门|噫|嫌弃|翻白眼|尴尬|社死|慌|吓|惊|石化|呆|瘫|完蛋|崩|tired|sigh/i,
+      },
+      {
+        group: '开心/庆祝',
+        re: /开心|哈哈|大笑|笑死|笑|乐|好耶|耶|拉炮|庆祝|撒花|鼓掌|欢呼|赞|棒|厉害|优秀|比心|喜欢|爱你|美滋滋|嘿嘿|嘻嘻|偷笑|冲鸭|加油|胜利|赢|干杯|生日|快乐|happy|lol|haha/i,
+      },
+      {
+        group: '吃瓜/吃喝',
+        re: /吃瓜|吃饺子|饺子|干饭|吃饭|吃|奶茶|喝茶|喝|恰饭|夜宵|零食|火锅|烧烤|咖啡|记下怪话|记下|小本本|记仇|看戏|围观|暗中观察|偷看|嗑/i,
+      },
+      {
+        group: '可爱/贴贴',
+        re: /贴贴|蹭蹭|摸头|揉|搓手|搓搓|猫猫|猪猪|乖巧|卖萌|害羞|脸红|苏醒|早安|晚安|被窝|亲亲|啾咪|抱|乖|萌|可爱|眨眼|wink|撒娇|求夸|期待|星星眼|起床|cute/i,
+      },
+      {
+        group: '搞怪/抽象',
+        re: /滚筒|好多猫|杂技|鼓捣|抽象|整活|滑稽|狗头|离谱|沙雕|跳舞|蹦迪|跑路|溜了|起飞|转圈|变身|魔法|大佬|膜拜|磕头|谢谢|拜拜|再见|告辞|在吗|出来玩|收到|好的|ok/i,
+      },
+    ];
+    for (const rule of rules) {
+      if (rule.re.test(text)) return rule.group;
+    }
+    return '日常';
+  }
+
+  /** 一键对库内已有表情包自动按语义重新分组 */
+  autoGroupStickers(scope: 'default-only' | 'all' = 'default-only'): {
+    ok: boolean;
+    updated: number;
+    total: number;
+    groups: Record<string, number>;
+    detail: string;
+  } {
+    let updated = 0;
+    const groups: Record<string, number> = {};
+    for (const s of this.stickers) {
+      const shouldClassify = scope === 'all' || !s.emotion || s.emotion === '日常' || s.emotion === '未分类';
+      if (shouldClassify) {
+        const cleanLabel = this.extractStickerCleanLabel(s.name);
+        const nextEmotion = this.inferStickerEmotion(s.name, undefined, s.tags);
+        if (nextEmotion !== s.emotion) {
+          s.emotion = nextEmotion;
+          updated++;
+        }
+        s.tags = Array.from(new Set([...(s.tags || []), s.name, cleanLabel, s.emotion].filter(Boolean)));
+      }
+      groups[s.emotion || '日常'] = (groups[s.emotion || '日常'] || 0) + 1;
+    }
+    if (updated > 0) {
+      this.persistState();
+      this.emit('state', this.getSnapshot());
+    }
+    const summary = Object.entries(groups)
+      .sort((a, b) => b[1] - a[1])
+      .map(([g, n]) => `${g} ${n}`)
+      .join(' · ');
+    return {
+      ok: true,
+      updated,
+      total: this.stickers.length,
+      groups,
+      detail:
+        updated > 0
+          ? `自动分组完成：更新了 ${updated} 张（共 ${this.stickers.length} 张）｜${summary}`
+          : `所有表情已归类完毕（共 ${this.stickers.length} 张）｜${summary}`,
     };
   }
 
@@ -2562,6 +2691,7 @@ export class DSSQQBridgeEngine {
     let firstQuotedSent = false;
     let streamedStepCount = 0;
     let intermediateChain = Promise.resolve();
+    const turnExtractedMedia: Array<{ kind: 'voice' | 'image'; localPath: string }> = [];
 
     const turnResult = await driver.runTurn({
       sessionKey: `${acc.accountId}:${sess.sessionId}`,
@@ -2593,6 +2723,9 @@ export class DSSQQBridgeEngine {
       allowIntermediateSteps: resolved.multiStepReply.effectiveValue,
       onIntermediateStep: (transitionText) => {
         if (!transitionText.trim()) return;
+        const parsed = this.extractAndStripLocalMediaLinks(transitionText);
+        for (const item of parsed.extractedMedia) turnExtractedMedia.push(item);
+        if (!parsed.cleanedText) return;
         streamedStepCount++;
         const shouldQuote = !firstQuotedSent;
         firstQuotedSent = true;
@@ -2602,7 +2735,7 @@ export class DSSQQBridgeEngine {
             sess.sessionId,
             sess.channelType,
             sess.channelId,
-            transitionText,
+            parsed.cleanedText,
             '过渡句已发',
             undefined,
             shouldQuote
@@ -2664,33 +2797,89 @@ export class DSSQQBridgeEngine {
     }
 
     if (turnResult.replyText) {
-      const segments =
-        resolved.longText.effectiveValue === 'segmented'
-          ? splitTextSemantically(turnResult.replyText, 220)
-          : [turnResult.replyText];
+      const parsed = this.extractAndStripLocalMediaLinks(turnResult.replyText);
+      for (const item of parsed.extractedMedia) turnExtractedMedia.push(item);
 
-      for (let i = 0; i < segments.length; i++) {
-        if (i > 0) {
-          await new Promise((r) => setTimeout(r, Math.round(1500 * this.pacingTimeScale)));
+      if (parsed.cleanedText) {
+        const segments =
+          resolved.longText.effectiveValue === 'segmented'
+            ? splitTextSemantically(parsed.cleanedText, 220)
+            : [parsed.cleanedText];
+
+        for (let i = 0; i < segments.length; i++) {
+          if (i > 0) {
+            await new Promise((r) => setTimeout(r, Math.round(1500 * this.pacingTimeScale)));
+          }
+          await this.deliverOutbound(
+            acc,
+            sess.sessionId,
+            sess.channelType,
+            sess.channelId,
+            segments[i],
+            '回复已发',
+            segments.length > 1 ? `📄 分段 ${i + 1}/${segments.length}` : undefined,
+            !firstQuotedSent && i === 0
+              ? {
+                  replyToEventId: lastEvent.eventId,
+                  quoteMessageId: resolved.quoteOriginal.effectiveValue ? lastEvent.eventId : undefined,
+                  atUserId: resolved.atSender.effectiveValue && sess.channelType === 'group' ? lastEvent.senderId : undefined,
+                }
+              : { replyToEventId: lastEvent.eventId },
+          );
+          firstQuotedSent = true;
         }
-        await this.deliverOutbound(
-          acc,
-          sess.sessionId,
-          sess.channelType,
-          sess.channelId,
-          segments[i],
-          '回复已发',
-          segments.length > 1 ? `📄 分段 ${i + 1}/${segments.length}` : undefined,
-          !firstQuotedSent && i === 0
-            ? {
-                replyToEventId: lastEvent.eventId,
-                quoteMessageId: resolved.quoteOriginal.effectiveValue ? lastEvent.eventId : undefined,
-                atUserId: resolved.atSender.effectiveValue && sess.channelType === 'group' ? lastEvent.senderId : undefined,
-              }
-            : { replyToEventId: lastEvent.eventId },
-        );
-        firstQuotedSent = true;
       }
+    }
+
+    // 兜底自动投递：合并宿主本轮工具产物（第 1 层）+ 回复文本抽出的本地媒体链接（第 2 层），按路径去重后自动补发真语音条/图片
+    const autoMediaCandidates: Array<{ kind: 'voice' | 'image'; localPath: string }> = [];
+    for (const m of turnResult.mediaFiles ?? []) {
+      if ((m.kind === 'voice' || m.kind === 'image') && m.localPath) {
+        autoMediaCandidates.push({ kind: m.kind, localPath: m.localPath });
+      }
+    }
+    for (const m of turnExtractedMedia) {
+      autoMediaCandidates.push(m);
+    }
+    const seenAutoPaths = new Set<string>();
+    for (const item of autoMediaCandidates) {
+      const normKey = path.resolve(item.localPath).toLowerCase();
+      if (seenAutoPaths.has(normKey)) continue;
+      seenAutoPaths.add(normKey);
+      if (this.wasMediaRecentlySent(sess.sessionId, item.localPath)) continue;
+      if (!fs.existsSync(item.localPath)) continue;
+
+      const allowed =
+        item.kind === 'voice'
+          ? resolved.voiceReply.effectiveValue !== 'off' && canUseFeature(sess.permissions.voice)
+          : (resolved.imageReply.effectiveValue !== 'off' && canUseFeature(sess.permissions.imagePicker)) ||
+            (isOwner && resolved.imageGenEnabled.effectiveValue);
+
+      if (!allowed) {
+        this.pushDiagnostic({
+          accountId: acc.accountId,
+          sessionId: sess.sessionId,
+          stage: 'delivery',
+          outcome: 'blocked',
+          reasonCode: 'AUTO_MEDIA_FALLBACK_BLOCKED',
+          summary: `检测到本轮本地${item.kind === 'voice' ? '语音' : '图片'}产物，但当前会话未开放对应权限，已拦截不发`,
+        });
+        continue;
+      }
+
+      const resAuto = await this.sendToolMediaToSession({
+        sessionId: sess.sessionId,
+        kind: item.kind,
+        filePath: item.localPath,
+      });
+      this.pushDiagnostic({
+        accountId: acc.accountId,
+        sessionId: sess.sessionId,
+        stage: 'delivery',
+        outcome: resAuto.ok ? 'delivered' : 'failed',
+        reasonCode: resAuto.ok ? 'AUTO_MEDIA_FALLBACK_SENT' : 'AUTO_MEDIA_FALLBACK_FAILED',
+        summary: `自动闭环兜底发送${item.kind === 'voice' ? '语音条' : '图片'}：${resAuto.detail}`,
+      });
     }
 
     if ((turnResult.replyText || streamedStepCount > 0) && sess.channelType === 'group' && (resolved.participationMode.effectiveValue === 'continuous' || resolved.participationMode.effectiveValue === 'natural')) {
@@ -2824,12 +3013,99 @@ export class DSSQQBridgeEngine {
       summary,
     });
 
+    if (receipt.accepted && params.filePath) {
+      this.markMediaSent(sess.sessionId, params.filePath);
+    }
+
     return {
       ok: receipt.accepted,
       status: receipt.status,
       messageId: receipt.messageId,
       detail: summary,
     };
+  }
+
+  private markMediaSent(sessionId: string, filePath: string): void {
+    const now = Date.now();
+    const key = `${sessionId}::${path.resolve(filePath).toLowerCase()}`;
+    this.recentMediaSent.set(key, now);
+    if (this.recentMediaSent.size > 500) {
+      const cutoff = now - 5 * 60_000;
+      for (const [k, ts] of this.recentMediaSent) {
+        if (ts < cutoff) this.recentMediaSent.delete(k);
+      }
+    }
+  }
+
+  private wasMediaRecentlySent(sessionId: string, filePath: string): boolean {
+    const key = `${sessionId}::${path.resolve(filePath).toLowerCase()}`;
+    const ts = this.recentMediaSent.get(key);
+    if (!ts) return false;
+    if (Date.now() - ts > 5 * 60_000) {
+      this.recentMediaSent.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * 抽出文本里的本机音频/图片链接（例如语音室的 [语音文件 WAV](<C:/.../DSS-xxx.wav>)），
+   * 自动转为待发送的原生 QQ 媒体，并从发往 QQ 的正文中剥离本机磁盘路径以防隐私泄露。
+   */
+  extractAndStripLocalMediaLinks(text: string): {
+    cleanedText: string;
+    extractedMedia: Array<{ kind: 'voice' | 'image'; localPath: string }>;
+  } {
+    const extractedMedia: Array<{ kind: 'voice' | 'image'; localPath: string }> = [];
+    const seen = new Set<string>();
+    const audioExtRe = /\.(?:wav|mp3|ogg|opus|m4a|silk|amr)$/i;
+    const excludedDirRe = /(?:[\\/])data[\\/](?:media-cache|stickers)(?:[\\/]|$)/i;
+
+    const tryRecord = (rawPath: string) => {
+      let s = rawPath.trim().replace(/^<+|>+$/g, '').trim();
+      if (!s || /^https?:\/\//i.test(s)) return;
+      if (/^file:\/\//i.test(s)) {
+        s = s.replace(/^file:\/\//i, '');
+        if (/^\/[A-Za-z]:[\\/]/.test(s)) s = s.slice(1);
+      }
+      try {
+        if (/%[0-9a-fA-F]{2}/.test(s)) s = decodeURIComponent(s);
+      } catch {
+        // ignore invalid percent encoding
+      }
+      if (excludedDirRe.test(s)) return;
+      try {
+        const resolved = path.resolve(s);
+        const key = resolved.toLowerCase();
+        if (seen.has(key)) return;
+        if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+          seen.add(key);
+          extractedMedia.push({
+            kind: audioExtRe.test(resolved) ? 'voice' : 'image',
+            localPath: resolved,
+          });
+        }
+      } catch {
+        // ignore invalid path
+      }
+    };
+
+    const mdLocalMediaRe =
+      /\[[^\]]*\]\(\s*<?((?:file:\/\/\/)?(?:[A-Za-z]:[\\/]|\/)[^)\r\n<>"]+\.(?:wav|mp3|ogg|opus|m4a|silk|amr|png|jpe?g|webp|gif))>?\s*\)/gi;
+    const bareLocalMediaRe =
+      /(?:<((?:file:\/\/\/)?(?:[A-Za-z]:[\\/])[^>\r\n"]+\.(?:wav|mp3|ogg|opus|m4a|silk|amr|png|jpe?g|webp|gif))>|(file:\/\/\/(?:[A-Za-z]:[\\/]|\/)[^\s"'<>)\]]+\.(?:wav|mp3|ogg|opus|m4a|silk|amr|png|jpe?g|webp|gif)))/gi;
+
+    let cleaned = text.replace(mdLocalMediaRe, (_match, rawPath: string) => {
+      tryRecord(rawPath);
+      return '';
+    });
+    cleaned = cleaned.replace(bareLocalMediaRe, (_match, p1?: string, p2?: string) => {
+      tryRecord(p1 || p2 || '');
+      return '';
+    });
+    cleaned = cleaned.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+
+    return { cleanedText: cleaned, extractedMedia };
   }
 
   handleMessageRecall(sessionId: string, messageId: string): boolean {

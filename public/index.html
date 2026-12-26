@@ -443,6 +443,22 @@
       display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
       padding-top: 12px; border-top: 1px solid var(--border); margin-top: 4px;
     }
+    .stk-group-pills {
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    }
+    .stk-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      border: 1px solid var(--border); background: var(--bg-subtle); color: var(--text-secondary);
+      border-radius: 999px; padding: 4px 11px; font-size: 12px; font-weight: 500;
+      cursor: pointer; transition: all .14s;
+    }
+    .stk-pill:hover { border-color: var(--accent-border); color: var(--text); }
+    .stk-pill.active {
+      background: var(--accent); border-color: var(--accent); color: #fff;
+    }
+    .stk-pill .cnt {
+      font-size: 11px; opacity: .78; font-variant-numeric: tabular-nums;
+    }
 
     /* ==================== 实时消息流 & 运行记录 ==================== */
     .stream-container {
@@ -962,6 +978,8 @@
               <div class="row" style="gap:8px;">
                 <button class="btn primary sm" onclick="document.getElementById('stk-files-picker').click()">📤 批量选图</button>
                 <button class="btn sm" onclick="document.getElementById('stk-dir-picker').click()">📂 选文件夹导入</button>
+                <button class="btn sm" onclick="runAutoGroupStickers()" title="按表情文件名和子目录自动归类情绪分组">✨ 自动分组</button>
+                <button class="btn sm" onclick="openStickersFolder()" title="在系统文件管理器中打开表情库本地存储文件夹">🗂️ 打开文件夹</button>
                 <button class="btn sm" id="btn-stk-batch" onclick="toggleStickerBatchMode()">☑ 批量管理</button>
               </div>
             </div>
@@ -974,7 +992,7 @@
             <div class="row" style="justify-content:space-between;">
               <div class="row" style="flex:1;min-width:260px;">
                 <input type="text" id="stk-search" placeholder="🔍 搜索表情名、标签或情绪..." style="flex:1;max-width:340px;" oninput="STK_PAGE=1;renderStickerGallery()" />
-                <select id="stk-emotion-filter" onchange="STK_PAGE=1;renderStickerGallery()">
+                <select id="stk-emotion-filter" onchange="STK_PAGE=1;renderTools()">
                   <option value="">全部情绪分类</option>
                 </select>
                 <span class="muted" id="stk-filter-summary"></span>
@@ -988,6 +1006,9 @@
                 </select>
               </div>
             </div>
+
+            <!-- 快捷分组胶囊条 -->
+            <div id="stk-group-pills" class="stk-group-pills"></div>
 
             <!-- 批量管理条（仅开启批量管理时显示） -->
             <div id="stk-batch-bar" class="subpanel row" style="display:none;justify-content:space-between;padding:10px 14px;">
@@ -1940,16 +1961,68 @@
       const cntBadge = document.getElementById('tool-sticker-count');
       if (cntBadge) cntBadge.textContent = String((STATE.stickers || []).length);
 
-      // 更新情绪下拉
+      // 更新情绪下拉与快捷分组胶囊条
       const emoSel = document.getElementById('stk-emotion-filter');
+      const pillsEl = document.getElementById('stk-group-pills');
+      const allStickers = STATE.stickers || [];
+      const countMap = new Map();
+      for (const s of allStickers) {
+        const key = (s.emotion || '日常').trim() || '日常';
+        countMap.set(key, (countMap.get(key) || 0) + 1);
+      }
+      const emotions = Array.from(countMap.entries())
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-CN'));
+      const curEmo = emoSel ? emoSel.value : '';
       if (emoSel) {
-        const cur = emoSel.value;
-        const emotions = Array.from(new Set((STATE.stickers || []).map(s => s.emotion).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'zh-CN'));
-        emoSel.innerHTML = '<option value="">全部情绪分类</option>' + emotions.map(e => `<option value="${escapeHtml(e)}">${escapeHtml(e)}</option>`).join('');
-        if (emotions.includes(cur)) emoSel.value = cur;
+        emoSel.innerHTML = '<option value="">全部情绪分类</option>' + emotions.map(([e, n]) => `<option value="${escapeHtml(e)}">${escapeHtml(e)} (${n})</option>`).join('');
+        if (countMap.has(curEmo)) emoSel.value = curEmo;
+      }
+      if (pillsEl) {
+        const activeEmo = emoSel ? emoSel.value : '';
+        pillsEl.innerHTML = allStickers.length
+          ? `<button type="button" class="stk-pill ${!activeEmo ? 'active' : ''}" onclick="selectStickerGroup('')">全部 <span class="cnt">${allStickers.length}</span></button>` +
+            emotions.map(([e, n]) =>
+              `<button type="button" class="stk-pill ${activeEmo === e ? 'active' : ''}" onclick="selectStickerGroup('${escapeHtml(e)}')">${escapeHtml(e)} <span class="cnt">${n}</span></button>`
+            ).join('')
+          : '';
       }
 
       renderStickerGallery();
+    }
+
+    function selectStickerGroup(emo) {
+      const emoSel = document.getElementById('stk-emotion-filter');
+      if (emoSel) emoSel.value = emo;
+      STK_PAGE = 1;
+      renderTools();
+    }
+
+    async function runAutoGroupStickers() {
+      const msg = document.getElementById('stk-import-msg');
+      const hasDefault = (STATE?.stickers || []).some(s => !s.emotion || s.emotion === '日常' || s.emotion === '未分类');
+      let scope = 'default-only';
+      if (!hasDefault) {
+        if (!confirm('当前没有标为「日常/未分类」的表情，是否按文件名语义对全部表情重新自动分组？')) return;
+        scope = 'all';
+      }
+      if (msg) { msg.style.display = 'block'; msg.style.color = 'var(--muted)'; msg.textContent = '✨ 正在按文件名语义自动分组...'; }
+      const res = await api('/api/stickers/auto-group', { scope });
+      if (msg) {
+        msg.style.display = 'block';
+        msg.style.color = res.ok ? 'var(--ok)' : 'var(--danger)';
+        msg.textContent = `✨ ${res.detail || '自动分组完成'}`;
+      }
+      await refreshState();
+    }
+
+    async function openStickersFolder() {
+      const msg = document.getElementById('stk-import-msg');
+      const res = await api('/api/stickers/open-folder', {});
+      if (msg) {
+        msg.style.display = 'block';
+        msg.style.color = res.ok ? 'var(--ok)' : 'var(--danger)';
+        msg.textContent = `${res.ok ? '🗂️' : '❌'} ${res.detail || ''}`;
+      }
     }
 
     function renderStickerGallery() {

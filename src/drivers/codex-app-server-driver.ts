@@ -303,7 +303,12 @@ export class CodexAppServerDriver implements HostDriver {
           ? `用户本人「${input.ownerDisplayName}」`
           : '用户本人（请沿用你平时对用户的称呼，勿用QQ网名）'
         : input.speakerDisplayName;
-      const userPrompt = input.messages.map((m) => `${speakerLabel}：${m.text}`).join('\n');
+      const currentSessionId = `${input.channelType}:${input.channelId}`;
+      const channelTag =
+        input.channelType === 'group'
+          ? `[QQ群 ${input.channelName}(${input.channelId}) sessionId=${currentSessionId}；发语音/图请用 QQ MCP 工具，勿把本机路径贴进群聊]`
+          : `[QQ私聊 sessionId=${currentSessionId}；发语音/图请用 QQ MCP 工具，勿贴本机路径]`;
+      const userPrompt = input.messages.map((m) => `${channelTag} ${speakerLabel}：${m.text}`).join('\n');
 
       const turnInput: Array<Record<string, unknown>> = [{ type: 'text', text: userPrompt }];
       for (const img of (input.images ?? []).slice(0, 4)) {

@@ -1,6 +1,7 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 
 export const name = 'dss-qq-bridge-dsh-connector';
 // Cordis 4 要求数组形式声明必需依赖；workspaceRegistry 按需动态探测，避免缺服务时挂起插件启动
@@ -141,6 +142,159 @@ function extractRemainingAssistantText(output, sentSeqs, sentTexts) {
     }
   }
   return parts.join('\n\n').trim();
+}
+
+const AUDIO_EXT_RE = /\.(?:wav|mp3|ogg|opus|m4a|silk|amr)$/i;
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif)$/i;
+const GENERATED_IMG_HINT_RE = /(?:[\\/]|^)(?:outputs?|generated|art[-_]?studio|gallery|renders?|exports?)[\\/]/i;
+const EXCLUDED_BRIDGE_DIR_RE = /(?:[\\/])data[\\/](?:media-cache|stickers)(?:[\\/]|$)/i;
+
+function normalizeLocalMediaPath(raw) {
+  if (typeof raw !== 'string') return '';
+  let s = raw.trim().replace(/^<+|>+$/g, '').replace(/^['"]|['"]$/g, '').trim();
+  if (!s || /^https?:\/\//i.test(s) || /^data:/i.test(s)) return '';
+  if (/^file:\/\//i.test(s)) {
+    s = s.replace(/^file:\/\//i, '');
+    if (/^\/[A-Za-z]:[\\/]/.test(s)) s = s.slice(1);
+  }
+  try {
+    if (/%[0-9a-fA-F]{2}/.test(s)) s = decodeURIComponent(s);
+  } catch {
+    // 保留原始路径
+  }
+  if (!/^(?:[A-Za-z]:[\\/]|\/)/.test(s)) return '';
+  if (EXCLUDED_BRIDGE_DIR_RE.test(s)) return '';
+  try {
+    const resolved = path.resolve(s);
+    if (!fs.existsSync(resolved)) return '';
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > 32 * 1024 * 1024) return '';
+    return resolved;
+  } catch {
+    return '';
+  }
+}
+
+function collectMediaFromText(text, outMap, options = {}) {
+  if (typeof text !== 'string' || !text.trim()) return;
+  const allowMarkdownImages = Boolean(options.allowMarkdownImages);
+  const allowGeneratedImages = Boolean(options.allowGeneratedImages);
+
+  const pushCandidate = (rawPath, fromMarkdown) => {
+    const resolved = normalizeLocalMediaPath(rawPath);
+    if (!resolved) return;
+    const key = resolved.toLowerCase();
+    if (outMap.has(key)) return;
+    if (AUDIO_EXT_RE.test(resolved)) {
+      outMap.set(key, { kind: 'voice', localPath: resolved });
+    } else if (IMAGE_EXT_RE.test(resolved)) {
+      if ((fromMarkdown && allowMarkdownImages) || (allowGeneratedImages && GENERATED_IMG_HINT_RE.test(resolved))) {
+        outMap.set(key, { kind: 'image', localPath: resolved });
+      }
+    }
+  };
+
+  // 1. Markdown 本地文件链接：[语音文件 WAV](C:/.../DSS-xxx.wav) 或 [图](<C:/.../a.png>)
+  const mdRe = /\[[^\]]*\]\((<?([^)\r\n<>"]+)>?)\)/g;
+  let m;
+  while ((m = mdRe.exec(text)) !== null) {
+    pushCandidate(m[2], true);
+  }
+
+  // 2. JSON / 纯文本里的本机音频路径（如语音室 MCP 返回结构）
+  const bareAudioRe = /(?:file:\/\/\/)?[A-Za-z]:[\\/][^\s"'<>)\]]+\.(?:wav|mp3|ogg|opus|m4a|silk|amr)/gi;
+  while ((m = bareAudioRe.exec(text)) !== null) {
+    pushCandidate(m[0], false);
+  }
+
+  if (allowGeneratedImages) {
+    const bareImgRe = /(?:file:\/\/\/)?[A-Za-z]:[\\/][^\s"'<>)\]]+\.(?:png|jpe?g|webp|gif)/gi;
+    while ((m = bareImgRe.exec(text)) !== null) {
+      pushCandidate(m[0], false);
+    }
+  }
+}
+
+function collectMediaFromUnknown(value, outMap, options, depth = 0) {
+  if (value == null || depth > 5) return;
+  if (typeof value === 'string') {
+    collectMediaFromText(value, outMap, options);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectMediaFromUnknown(item, outMap, options, depth + 1);
+    return;
+  }
+  if (typeof value === 'object') {
+    for (const [k, v] of Object.entries(value)) {
+      if (k === 'data' && typeof v === 'string' && v.length > 1024) continue; // 跳过 base64 二进制块
+      collectMediaFromUnknown(v, outMap, options, depth + 1);
+    }
+  }
+}
+
+/**
+ * 扫描本轮（seq > afterSeq）的工具返回结果与助手输出，拾取新生成的本机音频/成品图片路径。
+ * 严格跳过普通用户入站文本，绝不回声用户发来的入站图或表情库文件。
+ */
+function extractTurnGeneratedMedia(liveEvents, waitedOutput, afterSeq) {
+  const found = new Map();
+  const eventsToScan = [];
+
+  if (Array.isArray(liveEvents)) {
+    for (const ev of liveEvents) {
+      if (!ev || typeof ev !== 'object') continue;
+      if (typeof ev.seq === 'number' && ev.seq <= afterSeq) continue;
+      eventsToScan.push(ev);
+    }
+  }
+
+  const rawList = Array.isArray(waitedOutput?.records)
+    ? waitedOutput.records
+    : Array.isArray(waitedOutput?.messages)
+      ? waitedOutput.messages
+      : [];
+  for (const item of rawList) {
+    const ev = item?.type === 'event' ? item.event : item;
+    if (ev && typeof ev === 'object') eventsToScan.push(ev);
+  }
+
+  for (const ev of eventsToScan) {
+    const msg = ev?.data?.message || ev?.message;
+    const evType = typeof ev?.type === 'string' ? ev.type.toLowerCase() : '';
+
+    if (msg && typeof msg === 'object') {
+      const role = String(msg.role || '').toLowerCase();
+      if (role === 'tool' || evType.includes('tool')) {
+        collectMediaFromUnknown(msg.content, found, { allowMarkdownImages: true, allowGeneratedImages: true });
+      } else if (role === 'user') {
+        // 仅检查挂在 user 消息里的 tool_result 块，严格跳过用户的入站 text
+        if (Array.isArray(msg.content)) {
+          for (const block of msg.content) {
+            if (block && typeof block === 'object' && block.type === 'tool_result') {
+              collectMediaFromUnknown(block.content ?? block.output ?? block.result, found, {
+                allowMarkdownImages: true,
+                allowGeneratedImages: true,
+              });
+            }
+          }
+        }
+      } else if (role === 'assistant') {
+        const txt = extractTextFromContent(msg.content);
+        collectMediaFromText(txt, found, { allowMarkdownImages: true, allowGeneratedImages: false });
+      }
+      continue;
+    }
+
+    if (evType.includes('tool')) {
+      collectMediaFromUnknown(ev?.data ?? ev?.result ?? ev?.output ?? ev?.content, found, {
+        allowMarkdownImages: true,
+        allowGeneratedImages: true,
+      });
+    }
+  }
+
+  return Array.from(found.values());
 }
 
 function buildPromptContent(text, images) {
@@ -480,12 +634,17 @@ export function apply(ctx, config = {}) {
           replyText = extractTextFromAssistantOutput(waited?.output);
         }
 
+        const sessionsSvc = getService(ctx, 'sessions');
+        const liveEvents = sessionsSvc?.get?.(sessionId)?.events;
+        const mediaFiles = extractTurnGeneratedMedia(liveEvents, waited?.output, afterSeq);
+
         return sendJson(res, 200, {
           ok: true,
           sessionId,
           reason: waited?.reason || 'idle',
           recordCount: waited?.output?.records?.length ?? 0,
           replyText,
+          mediaFiles,
         });
       }
 
@@ -591,12 +750,16 @@ export function apply(ctx, config = {}) {
             remaining = extractRemainingAssistantText(waited?.output, sentSeqs, sentTexts);
           }
 
+          const liveEvents = sessionsSvc?.get?.(sessionId)?.events;
+          const mediaFiles = extractTurnGeneratedMedia(liveEvents, waited?.output, afterSeq);
+
           writeSse({
             type: 'done',
             sessionId,
             reason: waited?.reason || 'idle',
             replyText: remaining,
             streamedCount: sentSeqs.size,
+            mediaFiles,
           });
         } catch (err) {
           writeSse({
@@ -630,7 +793,7 @@ export function apply(ctx, config = {}) {
   });
 
   server.listen(port, host, () => {
-    ctx.logger?.info?.(`[${name}] v0.2.4 listening on http://${host}:${port}`);
+    ctx.logger?.info?.(`[${name}] v0.2.5 listening on http://${host}:${port}`);
   });
 
   ctx.effect(() => () => {

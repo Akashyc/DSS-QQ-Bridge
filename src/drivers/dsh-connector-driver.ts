@@ -216,7 +216,7 @@ export class DshConnectorDriver implements HostDriver {
       const currentSessionId = `${input.channelType}:${input.channelId}`;
       if (!this.faceHintSent.has(hostSessionId)) {
         this.faceHintSent.add(hostSessionId);
-        lines.push('[QQ桥提示] ① 回复中可直接写 [表情:狗头]/[表情:微笑]/[表情:捂脸]/[face:ID] 发送 QQ 系统小黄脸；② 自定义表情包完全由你自主经营，无需等用户提醒：看到对方发来有趣/贴合你人设的表情图片可直接调 qq_collect_sticker 收藏（自动去重），也可主动调 qq_discover_stickers 从机器人 QQ 收藏夹或本机表情包目录挑选入库，聊天合适时随时用 qq_search_stickers + qq_send_sticker 斗图；③ 发语音/图/视频/戳一戳/贴表情请调用对应 QQ MCP 工具并传入下方 sessionId。');
+        lines.push('[QQ桥提示] ① 回复中可直接写 [表情:狗头]/[表情:微笑]/[表情:捂脸]/[face:ID] 发送 QQ 系统小黄脸；② 自定义表情包完全由你自主经营，无需等用户提醒：看到对方发来有趣/贴合你人设的表情图片可直接调 qq_collect_sticker 收藏（自动去重），也可主动调 qq_discover_stickers 从机器人 QQ 收藏夹或本机表情包目录挑选入库，聊天合适时随时用 qq_search_stickers + qq_send_sticker 斗图；③ 发语音/图/视频/戳一戳/贴表情请调用对应 QQ MCP 工具并传入下方 sessionId；生成了本机 WAV 语音或成品图后请直接调 qq_send_voice / qq_send_image 发到 QQ，严禁把本机磁盘绝对路径贴进 QQ 群聊正文。');
       }
       const channelTag =
         input.channelType === 'group'
@@ -257,6 +257,7 @@ export class DshConnectorDriver implements HostDriver {
           const decoder = new TextDecoder('utf-8');
           let buf = '';
           let finalReply: string | undefined;
+          let finalMediaFiles: Array<{ kind: 'voice' | 'image' | 'video'; localPath?: string }> | undefined;
           let streamErr: string | undefined;
 
           while (true) {
@@ -273,12 +274,16 @@ export class DshConnectorDriver implements HostDriver {
                     type?: string;
                     text?: string;
                     replyText?: string;
+                    mediaFiles?: Array<{ kind: 'voice' | 'image' | 'video'; localPath?: string }>;
                     error?: string;
                   };
                   if (evt.type === 'step' && evt.text) {
                     input.onIntermediateStep(evt.text);
                   } else if (evt.type === 'done') {
                     finalReply = evt.replyText || undefined;
+                    if (Array.isArray(evt.mediaFiles) && evt.mediaFiles.length > 0) {
+                      finalMediaFiles = evt.mediaFiles;
+                    }
                   } else if (evt.type === 'error') {
                     streamErr = evt.error || 'DSH 流式对话失败';
                   }
@@ -297,6 +302,7 @@ export class DshConnectorDriver implements HostDriver {
             turnId,
             status: 'completed',
             replyText: finalReply,
+            mediaFiles: finalMediaFiles,
           };
         }
         // 若旧版 dsh-connector 返回 404，平滑回退到 /turn
@@ -317,7 +323,12 @@ export class DshConnectorDriver implements HostDriver {
         signal: AbortSignal.timeout(this.timeoutMs + 5000),
       });
 
-      const data = (await res.json()) as { ok?: boolean; replyText?: string; error?: string };
+      const data = (await res.json()) as {
+        ok?: boolean;
+        replyText?: string;
+        mediaFiles?: Array<{ kind: 'voice' | 'image' | 'video'; localPath?: string }>;
+        error?: string;
+      };
       if (!res.ok || !data.ok) {
         return { turnId, status: 'failed', error: data.error || `DSH 接入器调用失败 (HTTP ${res.status})` };
       }
@@ -325,6 +336,7 @@ export class DshConnectorDriver implements HostDriver {
         turnId,
         status: 'completed',
         replyText: data.replyText || undefined,
+        mediaFiles: Array.isArray(data.mediaFiles) && data.mediaFiles.length > 0 ? data.mediaFiles : undefined,
       };
     } catch (err) {
       return {
