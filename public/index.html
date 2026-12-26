@@ -1850,6 +1850,16 @@
               controlHtml: `<input type="number" min="0" max="600" value="${r.stickerCooldownSec.effectiveValue}" style="width:78px;" onchange="setOverride('${s.sessionId}','stickerCooldownSec',Math.max(0, Number(this.value)||0))" /><span class="muted">秒</span>`,
             })}
             ${renderSettingRow({
+              title: '发语音时是否附带文字',
+              desc: '「智能去重」在发出 QQ 语音条后自动隐藏重复的短句文案（长文、列表、代码或链接仍会保留文字），更像真人发语音。',
+              field: r.voiceWithText,
+              controlHtml: `<select onchange="setOverride('${s.sessionId}','voiceWithText',this.value)">
+                <option value="auto" ${r.voiceWithText.effectiveValue === 'auto' ? 'selected' : ''}>智能去重（推荐：短句只发语音，长文保留文字）</option>
+                <option value="voice-only" ${r.voiceWithText.effectiveValue === 'voice-only' ? 'selected' : ''}>仅发语音条（发语音后一律不发文字）</option>
+                <option value="both" ${r.voiceWithText.effectiveValue === 'both' ? 'selected' : ''}>语音 + 文字同时发送</option>
+              </select>`,
+            })}
+            ${renderSettingRow({
               title: '长文字回复策略',
               desc: '「按语义分段」会在保留代码块与链接的前提下，每约 220 字错峰发一条，更像真人打字。',
               field: r.longText,

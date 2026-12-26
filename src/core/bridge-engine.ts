@@ -111,6 +111,8 @@ export class DSSQQBridgeEngine {
   private readonly recentSessionImages = new Map<string, Array<{ url?: string; file?: string; timestamp: number }>>();
   /** 近 5 分钟已通过 MCP/兜底发送过的本机媒体路径，防重复发两条语音/图片 */
   private readonly recentMediaSent = new Map<string, number>();
+  /** 单会话最近一次成功发送 QQ 语音条的时间戳，用于避免发了语音又重复发同一句文字 */
+  private readonly lastVoiceSentAt = new Map<string, number>();
   /** 单会话上次发送自定义表情时间戳，用于 stickerCooldownSec 防刷屏冷却 */
   private readonly lastStickerSentAt = new Map<string, number>();
   private readonly stickersDir: string;
@@ -2904,6 +2906,16 @@ export class DSSQQBridgeEngine {
         : undefined;
 
     const isSilentMarker = (txt: string) => /^[\s\[【]*(?:保持安静|SILENT|NO_REPLY)[\]】\s。！!.]*$/i.test(txt.trim());
+    const wasVoiceSentThisTurn = () => (this.lastVoiceSentAt.get(sess.sessionId) ?? 0) >= startMs;
+    const voiceTextPolicy = resolved.voiceWithText.effectiveValue;
+    const shouldSuppressTextAfterVoice = (txt: string): boolean => {
+      if (voiceTextPolicy === 'both') return false;
+      if (voiceTextPolicy === 'voice-only') return true;
+      // auto（默认推荐）：短句口语与语音同义，不重复发文字；若含代码块、链接、列表或超过 120 字长文则保留文字
+      if (/```|https?:\/\//i.test(txt)) return false;
+      if (/(?:^|\n)\s*(?:[-*•]|\d+\.)\s/.test(txt)) return false;
+      return txt.trim().length <= 120;
+    };
 
     const turnResult = await driver.runTurn({
       sessionKey: `${acc.accountId}:${sess.sessionId}`,
@@ -2953,6 +2965,17 @@ export class DSSQQBridgeEngine {
         const parsed = this.extractAndStripLocalMediaLinks(transitionText);
         for (const item of parsed.extractedMedia) turnExtractedMedia.push(item);
         if (!parsed.cleanedText) return;
+        if (wasVoiceSentThisTurn() && shouldSuppressTextAfterVoice(parsed.cleanedText)) {
+          this.pushDiagnostic({
+            accountId: acc.accountId,
+            sessionId: sess.sessionId,
+            stage: 'delivery',
+            outcome: 'skipped',
+            reasonCode: 'VOICE_DUPLICATE_TEXT_SUPPRESSED',
+            summary: '本轮已发送 QQ 语音条，自动跳过重复的短句文案（过渡句）',
+          });
+          return;
+        }
         streamedStepCount++;
         const shouldQuote = !firstQuotedSent;
         firstQuotedSent = true;
@@ -3025,70 +3048,13 @@ export class DSSQQBridgeEngine {
     }
 
     const useLightAmbientStyle = Boolean(isNaturalChimeIn && resolved.naturalLightStyle.effectiveValue);
-
-    if (turnResult.replyText) {
-      const parsed = this.extractAndStripLocalMediaLinks(turnResult.replyText);
-      for (const item of parsed.extractedMedia) turnExtractedMedia.push(item);
-
-      if (parsed.cleanedText) {
-        let segments: string[];
-        if (useLightAmbientStyle && parsed.cleanedText.length <= 160 && !/```|https?:\/\//i.test(parsed.cleanedText)) {
-          // 轻量化自然插话：按换行拆成最多 2 条自然短气泡，并去掉句末生硬的单个句号（保留问号/感叹号/波浪号/省略号）
-          segments = parsed.cleanedText
-            .split(/\r?\n+/)
-            .map((line) => line.trim().replace(/(?<![.。…])。$/, ''))
-            .filter(Boolean)
-            .slice(0, 2);
-          if (segments.length === 0) segments = [parsed.cleanedText];
-        } else {
-          segments =
-            resolved.longText.effectiveValue === 'segmented'
-              ? splitTextSemantically(parsed.cleanedText, 220)
-              : [parsed.cleanedText];
-        }
-
-        for (let i = 0; i < segments.length; i++) {
-          if (i > 0) {
-            const gapMs = useLightAmbientStyle ? 850 : 1500;
-            await new Promise((r) => setTimeout(r, Math.round(gapMs * this.pacingTimeScale)));
-          }
-          await this.deliverOutbound(
-            acc,
-            sess.sessionId,
-            sess.channelType,
-            sess.channelId,
-            segments[i],
-            '回复已发',
-            segments.length > 1 ? `📄 分段 ${i + 1}/${segments.length}` : undefined,
-            !firstQuotedSent && i === 0 && !useLightAmbientStyle
-              ? {
-                  replyToEventId: lastEvent.eventId,
-                  quoteMessageId: resolved.quoteOriginal.effectiveValue ? lastEvent.eventId : undefined,
-                  atUserId: resolved.atSender.effectiveValue && sess.channelType === 'group' ? lastEvent.senderId : undefined,
-                }
-              : { replyToEventId: lastEvent.eventId },
-          );
-          firstQuotedSent = true;
-        }
-      }
+    const parsedReply = turnResult.replyText ? this.extractAndStripLocalMediaLinks(turnResult.replyText) : null;
+    if (parsedReply) {
+      for (const item of parsedReply.extractedMedia) turnExtractedMedia.push(item);
     }
 
-    // 自然参与热聊升温 + 冷场退避登记：实际发了回复后开启短暂多人续聊窗口，同时累加未回应计数（若有人接话或点名会立即清零）
-    if (isNaturalChimeIn && (turnResult.replyText || streamedStepCount > 0)) {
-      const nowEng = Date.now();
-      const actLevel = resolved.naturalActivityLevel.effectiveValue;
-      const hotSec = Math.min(60, Math.max(30, resolved.followUpWindowSec.effectiveValue));
-      const hotTurns = actLevel === 'lively' ? 3 : actLevel === 'lurker' ? 1 : 2;
-      const prev = this.naturalEngagement.get(sess.sessionId);
-      this.naturalEngagement.set(sess.sessionId, {
-        lastNaturalReplyAt: nowEng,
-        unansweredStreak: (prev?.unansweredStreak ?? 0) + 1,
-        hotUntil: nowEng + hotSec * 1000,
-        hotRemainingTurns: hotTurns,
-      });
-    }
-
-    // 兜底自动投递：合并宿主本轮工具产物（第 1 层）+ 回复文本抽出的本地媒体链接（第 2 层），按路径去重后自动补发真语音条/图片
+    // 1. 先执行兜底自动投递（合并宿主本轮工具产物第 1 层 + 回复文本抽出的本地媒体链接第 2 层），
+    //    这样在发文字前即可准确判断本轮是否已发语音条，避免「发了语音又重复发一遍文案」。
     const autoMediaCandidates: Array<{ kind: 'voice' | 'image'; localPath: string }> = [];
     for (const m of turnResult.mediaFiles ?? []) {
       if ((m.kind === 'voice' || m.kind === 'image') && m.localPath) {
@@ -3136,6 +3102,84 @@ export class DSSQQBridgeEngine {
         outcome: resAuto.ok ? 'delivered' : 'failed',
         reasonCode: resAuto.ok ? 'AUTO_MEDIA_FALLBACK_SENT' : 'AUTO_MEDIA_FALLBACK_FAILED',
         summary: `自动闭环兜底发送${item.kind === 'voice' ? '语音条' : '图片'}：${resAuto.detail}`,
+      });
+    }
+
+    // 2. 再决定是否发送文字回复：若本轮已发出语音条且正文是重复短句，按 voiceWithText 策略自动去重不重发
+    const voiceSentThisTurn = wasVoiceSentThisTurn();
+    if (parsedReply?.cleanedText) {
+      if (voiceSentThisTurn && shouldSuppressTextAfterVoice(parsedReply.cleanedText)) {
+        this.pushDiagnostic({
+          accountId: acc.accountId,
+          sessionId: sess.sessionId,
+          stage: 'delivery',
+          outcome: 'skipped',
+          reasonCode: 'VOICE_DUPLICATE_TEXT_SUPPRESSED',
+          summary: `本轮已发送 QQ 语音条，按「${voiceTextPolicy}」策略跳过重复短句文案`,
+        });
+        if (sess.channelType === 'group') {
+          this.recordGroupContext(sess.sessionId, {
+            senderName: acc.botDisplayName || '你',
+            text: `[语音回复] ${parsedReply.cleanedText.slice(0, 120)}`,
+            timestamp: Date.now(),
+            isBot: true,
+          });
+        }
+      } else {
+        let segments: string[];
+        if (useLightAmbientStyle && parsedReply.cleanedText.length <= 160 && !/```|https?:\/\//i.test(parsedReply.cleanedText)) {
+          // 轻量化自然插话：按换行拆成最多 2 条自然短气泡，并去掉句末生硬的单个句号（保留问号/感叹号/波浪号/省略号）
+          segments = parsedReply.cleanedText
+            .split(/\r?\n+/)
+            .map((line) => line.trim().replace(/(?<![.。…])。$/, ''))
+            .filter(Boolean)
+            .slice(0, 2);
+          if (segments.length === 0) segments = [parsedReply.cleanedText];
+        } else {
+          segments =
+            resolved.longText.effectiveValue === 'segmented'
+              ? splitTextSemantically(parsedReply.cleanedText, 220)
+              : [parsedReply.cleanedText];
+        }
+
+        for (let i = 0; i < segments.length; i++) {
+          if (i > 0) {
+            const gapMs = useLightAmbientStyle ? 850 : 1500;
+            await new Promise((r) => setTimeout(r, Math.round(gapMs * this.pacingTimeScale)));
+          }
+          await this.deliverOutbound(
+            acc,
+            sess.sessionId,
+            sess.channelType,
+            sess.channelId,
+            segments[i],
+            '回复已发',
+            segments.length > 1 ? `📄 分段 ${i + 1}/${segments.length}` : undefined,
+            !firstQuotedSent && i === 0 && !useLightAmbientStyle
+              ? {
+                  replyToEventId: lastEvent.eventId,
+                  quoteMessageId: resolved.quoteOriginal.effectiveValue ? lastEvent.eventId : undefined,
+                  atUserId: resolved.atSender.effectiveValue && sess.channelType === 'group' ? lastEvent.senderId : undefined,
+                }
+              : { replyToEventId: lastEvent.eventId },
+          );
+          firstQuotedSent = true;
+        }
+      }
+    }
+
+    // 自然参与热聊升温 + 冷场退避登记：实际发了文字或语音回复后开启短暂多人续聊窗口，同时累加未回应计数（若有人接话或点名会立即清零）
+    if (isNaturalChimeIn && (voiceSentThisTurn || turnResult.replyText || streamedStepCount > 0)) {
+      const nowEng = Date.now();
+      const actLevel = resolved.naturalActivityLevel.effectiveValue;
+      const hotSec = Math.min(60, Math.max(30, resolved.followUpWindowSec.effectiveValue));
+      const hotTurns = actLevel === 'lively' ? 3 : actLevel === 'lurker' ? 1 : 2;
+      const prev = this.naturalEngagement.get(sess.sessionId);
+      this.naturalEngagement.set(sess.sessionId, {
+        lastNaturalReplyAt: nowEng,
+        unansweredStreak: (prev?.unansweredStreak ?? 0) + 1,
+        hotUntil: nowEng + hotSec * 1000,
+        hotRemainingTurns: hotTurns,
       });
     }
 
@@ -3270,8 +3314,9 @@ export class DSSQQBridgeEngine {
       summary,
     });
 
-    if (receipt.accepted && params.filePath) {
-      this.markMediaSent(sess.sessionId, params.filePath);
+    if (receipt.accepted) {
+      if (params.filePath) this.markMediaSent(sess.sessionId, params.filePath);
+      if (params.kind === 'voice') this.lastVoiceSentAt.set(sess.sessionId, Date.now());
     }
 
     return {

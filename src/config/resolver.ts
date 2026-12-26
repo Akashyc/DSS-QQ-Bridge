@@ -81,6 +81,7 @@ export function resolveSessionPreferences(
     emojiFrequency: resolveField('emojiFrequency'),
     stickerCooldownSec: resolveField('stickerCooldownSec'),
     voiceReply: resolveField('voiceReply'),
+    voiceWithText: resolveField('voiceWithText'),
     voiceShortMaxChars: resolveField('voiceShortMaxChars'),
     imageReply: resolveField('imageReply'),
     asrAutoTranscribe: resolveField('asrAutoTranscribe'),

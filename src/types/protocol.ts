@@ -10,6 +10,7 @@ export type GroupParticipationMode = 'silent' | 'mention' | 'continuous' | 'natu
 export type NaturalActivityLevel = 'lurker' | 'casual' | 'lively';
 export type WaitMode = 'adaptive' | 'fixed' | 'immediate';
 export type VoiceReplyPolicy = 'off' | 'explicit' | 'short-auto';
+export type VoiceWithTextPolicy = 'auto' | 'voice-only' | 'both';
 export type ImageReplyPolicy = 'off' | 'explicit' | 'auto';
 export type EmojiStylePolicy = 'both' | 'custom-only' | 'official-only' | 'off';
 export type EmojiFrequencyPolicy = 'off' | 'rare' | 'normal' | 'frequent' | 'always';
@@ -184,6 +185,8 @@ export interface SessionPreferences {
   /** 自定义表情包最短冷却间隔秒数（0 表示不限冷却，用于防止连续斗图刷屏） */
   stickerCooldownSec: number;
   voiceReply: VoiceReplyPolicy;
+  /** 本轮已发送 QQ 语音条时是否同时发送文字：auto=短句去重只留语音(长文/代码保留文字) / voice-only=仅发语音 / both=语音文字同发 */
+  voiceWithText: VoiceWithTextPolicy;
   voiceShortMaxChars: number;
   imageReply: ImageReplyPolicy;
   asrAutoTranscribe: boolean;

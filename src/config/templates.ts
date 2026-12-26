@@ -44,6 +44,7 @@ export const DEFAULT_PRIVATE_PREFERENCES: SessionPreferences = {
   emojiFrequency: 'normal',
   stickerCooldownSec: 0,
   voiceReply: 'off',
+  voiceWithText: 'auto',
   voiceShortMaxChars: 45,
   imageReply: 'off',
   asrAutoTranscribe: false,

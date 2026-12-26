@@ -1663,7 +1663,7 @@ test('语音/图片自动闭环兜底（防漏发+路径脱敏+去重）与表�
       overrides: { voiceReply: 'short-auto' },
     });
 
-    // 1) Low 思考忘发 qq_send_voice -> 自动从 mediaFiles 补发语音条
+    // 1) Low 思考忘发 qq_send_voice -> 自动从 mediaFiles 补发语音条，且默认 voiceWithText=auto 自动压掉重复短句文案
     await engine.ingestMessage({
       eventId: 'ev_auto_1',
       accountId: acc.accountId,
@@ -1680,8 +1680,11 @@ test('语音/图片自动闭环兜底（防漏发+路径脱敏+去重）与表�
     });
     const voiceMsgs1 = sentPayloads.filter((p) => p.message.some((seg) => seg.type === 'record'));
     assert.equal(voiceMsgs1.length, 1);
+    const textMsgs1 = sentPayloads.filter((p) => p.message.some((seg) => seg.type === 'text'));
+    assert.equal(textMsgs1.length, 0, '默认 auto 策略下发了短句语音条后不应重复再发一遍相同文案');
 
-    // 2) 正文贴了本地 WAV 链接 -> 路径被彻底脱敏不出现在群聊文字里，同时自动补发真语音条
+    // 2) 切换为 voiceWithText=both 时：正文贴了本地 WAV 链接 -> 路径被彻底脱敏不出现在群聊文字里，同时自动补发真语音条 + 保留文字
+    engine.updateSession(sess.sessionId, { overrides: { voiceReply: 'short-auto', voiceWithText: 'both' } });
     sentPayloads.length = 0;
     await engine.ingestMessage({
       eventId: 'ev_auto_2',
