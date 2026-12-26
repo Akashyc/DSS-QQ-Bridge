@@ -511,6 +511,9 @@ export class CodexAppServerDriver implements HostDriver {
       if (input.isNaturalChimeIn) {
         promptLines.push(formatNaturalAmbientPrompt(input.naturalMeta, currentSessionId));
       }
+      if (input.creativeSubagentHint) {
+        promptLines.push(input.creativeSubagentHint);
+      }
       const userPrompt = promptLines.join('\n');
 
       const turnInput: Array<Record<string, unknown>> = [{ type: 'text', text: userPrompt }];

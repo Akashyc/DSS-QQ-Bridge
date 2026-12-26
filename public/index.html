@@ -944,7 +944,7 @@
           <div class="row" style="justify-content:space-between;">
             <div class="seg-tabs">
               <div class="seg-tab active" data-tooltab="stickers" onclick="switchToolTab('stickers')">🖼️ 自定义表情包库 <span class="badge" id="tool-sticker-count" style="margin-left:4px;">0</span></div>
-              <div class="seg-tab" data-tooltab="mcp" onclick="switchToolTab('mcp')">🧰 Agent MCP 连接（11 个工具）</div>
+              <div class="seg-tab" data-tooltab="mcp" onclick="switchToolTab('mcp')">🧰 Agent MCP 连接（12 个工具）</div>
               <div class="seg-tab" data-tooltab="asr" onclick="switchToolTab('asr')">🎤 语音入站转写（ASR 兜底）</div>
             </div>
           </div>
@@ -1065,7 +1065,7 @@
 
             <div class="card col">
               <div>
-                <div class="card-title">已开放给 Agent 的 MCP 工具清单（11 个工具）</div>
+                <div class="card-title">已开放给 Agent 的 MCP 工具清单（12 个工具）</div>
                 <div class="muted" style="margin-top:3px;">全部工具均受全局急停与会话开放边界保护，未开放的群无法通过工具外发。</div>
               </div>
               <div class="mcp-tool-grid" id="mcp-tool-grid"></div>
@@ -1850,6 +1850,12 @@
               controlHtml: `<input type="number" min="0" max="600" value="${r.stickerCooldownSec.effectiveValue}" style="width:78px;" onchange="setOverride('${s.sessionId}','stickerCooldownSec',Math.max(0, Number(this.value)||0))" /><span class="muted">秒</span>`,
             })}
             ${renderSettingRow({
+              title: '画图/视频等创作派给后台子代理（不占主会话）',
+              desc: '开启后，QQ 上要求画图、重绘、改图、超分、做视频时，强制主会话派给后台子代理执行并立刻释放主会话，子代理完工后通过 qq_send_image / qq_send_text 直接发回 QQ，群聊不卡死。',
+              field: r.offloadCreativeToSubagent,
+              controlHtml: selectBool(s.sessionId, 'offloadCreativeToSubagent', r.offloadCreativeToSubagent.effectiveValue),
+            })}
+            ${renderSettingRow({
               title: '发语音时是否附带文字',
               desc: '「智能去重」在发出 QQ 语音条后自动隐藏重复的短句文案（长文、列表、代码或链接仍会保留文字），更像真人发语音。',
               field: r.voiceWithText,
@@ -2582,6 +2588,7 @@
     let MCP_FORMAT = 'json';
     const MCP_TOOL_CATALOG = [
       { name: 'qq_list_open_sessions', desc: '查询当前已开放收发的 QQ 私聊与群聊会话列表及合法 sessionId。' },
+      { name: 'qq_send_text', desc: '向指定已开放 QQ 会话发送文字消息（适合后台创作子代理完工后主动回报）。' },
       { name: 'qq_send_voice', desc: '将本机已生成的音频文件（如语音室生成的 WAV/MP3）作为 QQ 语音条发回原会话。' },
       { name: 'qq_send_image', desc: '将本机图片（如艺术工坊成图）发回指定已开放的 QQ 会话。' },
       { name: 'qq_send_video', desc: '将本机 MP4 视频作品单独发送至指定已开放的 QQ 会话。' },

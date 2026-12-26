@@ -96,6 +96,8 @@ export interface HostTurnInput {
     lightStyle: boolean;
     latestMessageId?: string;
   };
+  /** 检测到画图/改图/视频等重创作委托时，要求主会话派发给后台子代理执行的强约束指令 */
+  creativeSubagentHint?: string;
   allowedCapabilities: {
     voice: boolean;
     imagePicker: boolean;
@@ -193,6 +195,8 @@ export interface SessionPreferences {
   visionAutoUnderstand: boolean;
   nativeMarkdown: boolean;
   pokeBack: boolean;
+  /** 遇到画图、改图、超分、做视频等重创作请求时，要求主会话立刻派发给后台子代理执行，避免堵塞主聊天会话 */
+  offloadCreativeToSubagent: boolean;
 
   // 4. 边界与环境
   webSearchEnabled: boolean;

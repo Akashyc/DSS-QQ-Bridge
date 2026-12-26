@@ -301,6 +301,9 @@ export class DshHeadlessDriver implements HostDriver {
     if (input.isNaturalChimeIn) {
       parts.push(formatNaturalAmbientPrompt(input.naturalMeta, `${input.channelType}:${input.channelId}`));
     }
+    if (input.creativeSubagentHint) {
+      parts.push(input.creativeSubagentHint);
+    }
     return parts.join('\n');
   }
 }

@@ -51,6 +51,7 @@ export const DEFAULT_PRIVATE_PREFERENCES: SessionPreferences = {
   visionAutoUnderstand: false,
   nativeMarkdown: true,
   pokeBack: true,
+  offloadCreativeToSubagent: true,
 
   webSearchEnabled: true,
   imageGenEnabled: false,

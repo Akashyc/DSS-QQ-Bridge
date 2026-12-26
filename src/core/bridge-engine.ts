@@ -33,7 +33,11 @@ import { CodexAppServerDriver } from '../drivers/codex-app-server-driver.js';
 import type { QQAdapter } from '../adapters/adapter.js';
 import { OneBotV11Adapter } from '../adapters/onebot-v11.js';
 import { OfficialQQAdapter } from '../adapters/official-qq.js';
-import { stripQQFaceTags } from '../adapters/qq-faces.js';
+import {
+  detectCreativeDelegationIntent,
+  formatCreativeSubagentDirective,
+  stripQQFaceTags,
+} from '../adapters/qq-faces.js';
 import { AdaptivePacingEngine } from './pacing.js';
 import { CreativeTaskManager } from './task-manager.js';
 
@@ -2918,6 +2922,12 @@ export class DSSQQBridgeEngine {
       return txt.trim().length <= 120;
     };
 
+    const combinedUserText = normalizedMessages.map((m) => m.text).join('\n');
+    const creativeSubagentHint =
+      resolved.offloadCreativeToSubagent.effectiveValue && detectCreativeDelegationIntent(combinedUserText)
+        ? formatCreativeSubagentDirective(sess.sessionId)
+        : undefined;
+
     const turnResult = await driver.runTurn({
       sessionKey: `${acc.accountId}:${sess.sessionId}`,
       channelType: sess.channelType,
@@ -2946,6 +2956,7 @@ export class DSSQQBridgeEngine {
             latestMessageId: lastEvent.eventId,
           }
         : undefined,
+      creativeSubagentHint,
       allowedCapabilities: {
         voice: resolved.voiceReply.effectiveValue !== 'off' && canUseFeature(sess.permissions.voice),
         imagePicker: resolved.imageReply.effectiveValue !== 'off' && canUseFeature(sess.permissions.imagePicker),
@@ -3231,6 +3242,37 @@ export class DSSQQBridgeEngine {
     const msg = `✨ 作品已完成并复核通过（原会话直达）：${task.outputSummary}`;
     await this.deliverOutbound(acc, task.sessionId, task.channelType, task.channelId, msg, '回复已发', task.type === 'video-gen' ? '🎬 视频作品' : '🎨 图片作品');
     return { allowed: true };
+  }
+
+  /** 供后台创作子代理或 Agent 通过 qq_send_text MCP 工具主动发送文字消息（受全局急停、开放边界与路径脱敏保护） */
+  async sendToolTextToSession(
+    sessionId: string,
+    text: string,
+  ): Promise<{ ok: boolean; status: string; detail: string }> {
+    if (!this.globalEnabled) {
+      return { ok: false, status: 'blocked', detail: '全局总开关已关闭（急停），拒绝外发' };
+    }
+    const sess = this.sessions.get(sessionId);
+    if (!sess) return { ok: false, status: 'failed', detail: `未找到会话 ${sessionId}` };
+    if (!sess.open || sess.paused) {
+      return { ok: false, status: 'blocked', detail: `会话 ${sessionId} 未开放或已暂停，禁止发送` };
+    }
+    const acc = this.accounts.get(sess.accountId);
+    if (!acc || acc.paused) {
+      return { ok: false, status: 'blocked', detail: '所属机器人账号不存在或已暂停' };
+    }
+    const adapter = this.liveAdapters.get(acc.accountId);
+    if (!adapter || !adapter.isConnected()) {
+      return { ok: false, status: 'failed', detail: '当前账号尚未连接 QQ 接入端（OneBot / 官方 SDK）' };
+    }
+
+    const parsed = this.extractAndStripLocalMediaLinks(text);
+    const cleaned = parsed.cleanedText.trim();
+    if (!cleaned) {
+      return { ok: false, status: 'failed', detail: '过滤本地路径后无可发送文字内容' };
+    }
+    await this.deliverOutbound(acc, sess.sessionId, sess.channelType, sess.channelId, cleaned, '回复已发');
+    return { ok: true, status: 'accepted', detail: `文字消息已发送至 QQ (${sess.sessionId})` };
   }
 
   /**

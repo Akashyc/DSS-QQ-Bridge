@@ -443,6 +443,15 @@ export function createBridgeHttpServer(engine: DSSQQBridgeEngine) {
         return sendJson(res, resSend.ok ? 200 : 400, resSend);
       }
 
+      if (method === 'POST' && pathname === '/api/tools/send-text') {
+        const body = await readJsonBody<{ sessionId: string; text: string }>(req);
+        if (!body.sessionId || !body.text?.trim()) {
+          return sendJson(res, 400, { ok: false, detail: '缺少 sessionId 或 text' });
+        }
+        const resSend = await engine.sendToolTextToSession(body.sessionId, body.text);
+        return sendJson(res, resSend.ok ? 200 : 400, resSend);
+      }
+
       if (method === 'POST' && pathname === '/api/tools/collect-sticker') {
         const body = await readJsonBody<{
           sessionId?: string;

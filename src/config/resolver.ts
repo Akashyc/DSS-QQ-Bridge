@@ -88,6 +88,7 @@ export function resolveSessionPreferences(
     visionAutoUnderstand: resolveField('visionAutoUnderstand'),
     nativeMarkdown: resolveField('nativeMarkdown'),
     pokeBack: resolveField('pokeBack'),
+    offloadCreativeToSubagent: resolveField('offloadCreativeToSubagent'),
 
     webSearchEnabled: resolveField('webSearchEnabled'),
     imageGenEnabled: resolveField('imageGenEnabled'),

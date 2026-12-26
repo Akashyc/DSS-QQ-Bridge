@@ -44,8 +44,21 @@ const TOOLS = [
     },
   },
   {
+    name: 'qq_send_text',
+    description: '向指定已开放 QQ 会话发送一条文字消息（特别适合后台创作子代理在完成画图/视频后，搭配 qq_send_image / qq_send_video 主动汇报成品，无需阻塞主聊天会话）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: '目标 QQ 会话 ID，例如 private:100000001 或 group:200000001' },
+        text: { type: 'string', description: '要发送到 QQ 的自然口语文字内容（禁止包含本机磁盘绝对路径）' },
+      },
+      required: ['sessionId', 'text'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'qq_send_image',
-    description: '将本机图片文件（PNG/JPG/WEBP/GIF）发送到指定已开放 QQ 会话。',
+    description: '将本机图片文件（PNG/JPG/WEBP/GIF）发送到指定已开放 QQ 会话（支持后台创作子代理画完图后直接投递成品，无需占用主会话）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -58,7 +71,7 @@ const TOOLS = [
   },
   {
     name: 'qq_send_video',
-    description: '将本机视频文件（MP4 等）作为独立消息发送到指定已开放 QQ 会话。',
+    description: '将本机视频文件（MP4 等）作为独立消息发送到指定已开放 QQ 会话（支持后台创作子代理渲染完视频后直接投递，无需占用主会话）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -240,6 +253,20 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
       });
       const data = (await res.json()) as { ok?: boolean; detail?: string };
       return { text: data.detail || (data.ok ? '已贴表情' : '贴表情失败'), isError: !data.ok };
+    }
+
+    if (name === 'qq_send_text') {
+      const res = await fetch(`${BRIDGE_BASE}/api/tools/send-text`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: String(args.sessionId || ''),
+          text: String(args.text || ''),
+        }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const data = (await res.json()) as { ok?: boolean; detail?: string };
+      return { text: data.detail || (data.ok ? '文字消息已发送' : '发送失败'), isError: !data.ok };
     }
 
     if (name === 'qq_manage_sticker') {

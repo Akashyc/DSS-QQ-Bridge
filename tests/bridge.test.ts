@@ -794,8 +794,8 @@ test('流式多步骤过渡句实时推送（SSE /turn-stream）+ 同群并发�
         'Cache-Control': 'no-cache',
       });
 
-      const lastLine = (body.text || '').split('\n').pop() || '';
-      if (lastLine.includes('画一张全身图')) {
+      const speakerLine = (body.text || '').split('\n').find((l) => l.startsWith('[QQ群 ')) || '';
+      if (speakerLine.includes('画一张全身图')) {
         res.write(`data: ${JSON.stringify({ type: 'step', seq: 11, text: '阿尼姆斯，我先看看那套衣服。' })}\n\n`);
         await new Promise((r) => setTimeout(r, 80));
         res.write(`data: ${JSON.stringify({ type: 'step', seq: 12, text: '看清啦，是红玫瑰配黑蕾丝。' })}\n\n`);
@@ -2281,6 +2281,34 @@ test('自然参与 6 项拟人增强：互@避让、静音防抖合并小波、�
     // 近期群聊上下文严格过滤 Agent 自己说过的话（不重复喂「你(刚才说)」）
     assert.equal(receivedPrompts[1].includes('你(刚才说)'), false);
     assert.equal(receivedPrompts[1].includes('哈哈我也觉得挺好玩的'), false);
+
+    // 4) 重创作请求注入后台子代理强约束（不占主会话），且非创作询问不误触发；后台子代理可通过 qq_send_text 直接回传文字
+    const { detectCreativeDelegationIntent } = await import('../src/adapters/qq-faces.js');
+    assert.equal(detectCreativeDelegationIntent('用本地 Krea2 重画一张《晨光先醒》'), true);
+    assert.equal(detectCreativeDelegationIntent('帮我转成视频'), true);
+    assert.equal(detectCreativeDelegationIntent('感觉怪怪的用了啥画的？'), false);
+    assert.equal(detectCreativeDelegationIntent('我老婆发了，评价下'), false);
+
+    await engine.ingestMessage({
+      eventId: 'ev_creative_subagent',
+      accountId: acc.accountId,
+      adapterKind: 'onebot-v11',
+      channelType: 'group',
+      channelId: '200000011',
+      channelName: '拟人群',
+      senderId: '100000001',
+      senderName: '阿尼姆斯',
+      text: '用 Krea2 重画一张《晨光先醒》',
+      mentionsBot: true,
+      repliesToBot: false,
+      timestamp: Date.now() + 600,
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    assert.ok(receivedPrompts[receivedPrompts.length - 1].includes('必须派生后台子代理'));
+    assert.ok(receivedPrompts[receivedPrompts.length - 1].includes('sessionId=group:200000011'));
+
+    const subTextRes = await engine.sendToolTextToSession(sess.sessionId, '后台画好啦，已发图给你～');
+    assert.equal(subTextRes.ok, true);
 
     await engine.disconnectAccountAdapter(acc.accountId);
   } finally {
