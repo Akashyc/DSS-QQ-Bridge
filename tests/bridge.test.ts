@@ -501,6 +501,7 @@ test('入站 QQ 语音条不再为空消息（支持 fetch_ptt_text/get_record�
 
     await engine.disconnectAccountAdapter('bot_estrella_main');
   } finally {
+    for (const c of obServer.clients) c.terminate();
     obServer.close();
   }
 });
@@ -793,7 +794,8 @@ test('流式多步骤过渡句实时推送（SSE /turn-stream）+ 同群并发�
         'Cache-Control': 'no-cache',
       });
 
-      if (body.text?.includes('画一张全身图')) {
+      const lastLine = (body.text || '').split('\n').pop() || '';
+      if (lastLine.includes('画一张全身图')) {
         res.write(`data: ${JSON.stringify({ type: 'step', seq: 11, text: '阿尼姆斯，我先看看那套衣服。' })}\n\n`);
         await new Promise((r) => setTimeout(r, 80));
         res.write(`data: ${JSON.stringify({ type: 'step', seq: 12, text: '看清啦，是红玫瑰配黑蕾丝。' })}\n\n`);
@@ -1900,6 +1902,175 @@ test('单会话表情类型权限（官方/自定义/关闭）与发送频率、
     const stkBlocked = await engine.sendStickerToSession(sess.sessionId, '猫猫搓手');
     assert.equal(stkBlocked.ok, false);
     assert.equal(stkBlocked.status, 'blocked');
+
+    await engine.disconnectAccountAdapter(acc.accountId);
+  } finally {
+    for (const c of obServer.clients) c.terminate();
+    obServer.close();
+    dshServer.closeAllConnections?.();
+    dshServer.close();
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
+test('NapCat voice_msg_to_text 语音转写 + 同群近期上下文透传 + 自然参与非本人群友搭话与 [保持安静]', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const http = await import('node:http');
+  const { WebSocketServer } = await import('ws');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dss-qq-nat-voice-'));
+  const sentToQQ: Array<{ action: string; text: string }> = [];
+  const receivedPrompts: string[] = [];
+  let obClient: { send(data: string): void } | undefined;
+
+  const obServer = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await new Promise<void>((resolve) => obServer.once('listening', () => resolve()));
+  const obPort = (obServer.address() as { port: number }).port;
+  obServer.on('connection', (ws) => {
+    obClient = ws;
+    ws.on('message', (raw) => {
+      const req = JSON.parse(raw.toString()) as {
+        action: string;
+        params?: { message?: Array<{ type: string; data: Record<string, unknown> }>; message_id?: number };
+        echo?: string;
+      };
+      if (req.action === 'get_login_info') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: { user_id: 300000001, nickname: '蒂普茜柯' }, echo: req.echo }));
+      } else if (req.action === 'voice_msg_to_text') {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: { text: '哎呀尾巴不小心扫到发送键了' }, echo: req.echo }));
+      } else if (req.action === 'get_record') {
+        ws.send(
+          JSON.stringify({
+            status: 'ok',
+            retcode: 0,
+            data: { base64: Buffer.from('RIFF....WAVEfmt dummy').toString('base64') },
+            echo: req.echo,
+          }),
+        );
+      } else if (req.action === 'send_group_msg') {
+        const text = (req.params?.message || [])
+          .filter((s) => s.type === 'text')
+          .map((s) => String(s.data.text || ''))
+          .join('');
+        sentToQQ.push({ action: req.action, text });
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 9800 + sentToQQ.length }, echo: req.echo }));
+      } else {
+        ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: [], echo: req.echo }));
+      }
+    });
+  });
+
+  let hostTurnNo = 0;
+  const dshServer = http.createServer(async (req, res) => {
+    const url = req.url || '';
+    if (req.method === 'POST' && url === '/sessions') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, hostSessionId: 'dsh_nat_sess', title: '自然参与测试' }));
+      return;
+    }
+    if (req.method === 'POST' && url.includes('/turn-stream')) {
+      hostTurnNo++;
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { text?: string };
+      receivedPrompts.push(body.text || '');
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      if (hostTurnNo === 1) {
+        // 第 1 次自然参与：Agent 主动决定保持安静
+        res.write(`data: ${JSON.stringify({ type: 'done', replyText: '[保持安静]' })}\n\n`);
+      } else if (hostTurnNo === 2) {
+        // 第 2 次自然参与：群友果子发消息，Agent 自然搭话
+        res.write(`data: ${JSON.stringify({ type: 'done', replyText: '哈哈尾巴扫到键也太可爱了吧' })}\n\n`);
+      } else {
+        // 第 3 次本人提问：能看到刚才饼干语音转写
+        res.write(`data: ${JSON.stringify({ type: 'done', replyText: '听到啦，饼干说尾巴扫到发送键了！' })}\n\n`);
+      }
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((resolve) => dshServer.listen(0, '127.0.0.1', () => resolve()));
+  const dshPort = (dshServer.address() as { port: number }).port;
+
+  try {
+    const engine = new DSSQQBridgeEngine({ stateFilePath: path.join(tmpDir, 'state.json'), pacingTimeScale: 0 });
+    engine.updateRealDriverConfig('dshConnector', { endpointUrl: `http://127.0.0.1:${dshPort}` });
+    const acc = engine.addAccount({
+      remark: '自然参与测试号',
+      adapterKind: 'onebot-v11',
+      botSelfId: '300000001',
+      botDisplayName: '蒂普茜柯',
+      driverId: 'dsh-desktop-connector',
+      workspaceDir: tmpDir,
+      agentName: 'Default-Agent',
+      soulId: null,
+    });
+    await engine.connectExternalOneBot({
+      accountId: acc.accountId,
+      wsUrl: `ws://127.0.0.1:${obPort}`,
+      expectedBotId: '300000001',
+      mediaDeliveryMode: 'upload-base64',
+      autoReconnect: false,
+    });
+    engine.setOwnerBinding(acc.accountId, 'private', '100000001', '阿尼姆斯');
+    const sess = engine.createManualSession({
+      accountId: acc.accountId,
+      channelType: 'group',
+      channelId: '200000010',
+      name: '自然参与群',
+    })!;
+    engine.updateSession(sess.sessionId, {
+      open: true,
+      overrides: {
+        participationMode: 'natural',
+        naturalIntervalMin: 0,
+        asrAutoTranscribe: true,
+      },
+    });
+
+    // 1) 群友「饼干」未 @ 机器人发一条 QQ 语音条 -> NapCat voice_msg_to_text 自动转写，且触发自然参与；Agent 选 [保持安静] 不发废话
+    assert.ok(obClient);
+    obClient!.send(
+      JSON.stringify({
+        post_type: 'message',
+        message_type: 'group',
+        message_id: 88001,
+        group_id: 200000010,
+        user_id: 88002,
+        sender: { nickname: '饼干' },
+        message: [{ type: 'record', data: { file: 'biscuit.amr' } }],
+        time: Math.floor(Date.now() / 1000),
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(receivedPrompts.length, 1);
+    assert.ok(receivedPrompts[0].includes('哎呀尾巴不小心扫到发送键了'));
+    assert.ok(receivedPrompts[0].includes('[自然参与机会]'));
+    assert.equal(sentToQQ.length, 0);
+
+    // 2) 群友「果子」未 @ 也未叫唤醒词闲聊 -> 自然参与直接触发，且带着「饼干」刚才的语音转写上下文！
+    obClient!.send(
+      JSON.stringify({
+        post_type: 'message',
+        message_type: 'group',
+        message_id: 88002,
+        group_id: 200000010,
+        user_id: 88003,
+        sender: { nickname: '果子' },
+        message: [{ type: 'text', data: { text: '饼干你又是空条，这回是真的手滑还是手机卡了 hhh' } }],
+        time: Math.floor(Date.now() / 1000) + 2,
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(receivedPrompts.length, 2);
+    assert.ok(receivedPrompts[1].includes('[本群近期公开对话'));
+    assert.ok(receivedPrompts[1].includes('哎呀尾巴不小心扫到发送键了'));
+    assert.equal(sentToQQ.length, 1);
+    assert.ok(sentToQQ[0].text.includes('尾巴扫到键'));
 
     await engine.disconnectAccountAdapter(acc.accountId);
   } finally {

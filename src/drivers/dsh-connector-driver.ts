@@ -237,11 +237,20 @@ export class DshConnectorDriver implements HostDriver {
           ? `用户本人「${input.ownerDisplayName}」(QQ:${input.speakerId})`
           : `用户本人(即与你对话的本人用户，请沿用你平时对用户的称呼，勿用QQ网名；QQ:${input.speakerId})`
         : `${input.channelType === 'group' ? '群友' : '好友'}「${input.speakerDisplayName}」(QQ:${input.speakerId})`;
+      if (input.recentContext && input.recentContext.length > 0) {
+        lines.push('[本群近期公开对话（供理解前情，包含群友消息与语音转写）]');
+        for (const ctxMsg of input.recentContext) {
+          lines.push(`- ${ctxMsg.isBot ? '你(刚才说)' : ctxMsg.senderName}：${ctxMsg.text}`);
+        }
+      }
       if (input.quotedMessage) {
         lines.push(`[引用 ${input.quotedMessage.senderName}：「${input.quotedMessage.text}」]`);
       }
       for (const m of input.messages) {
         lines.push(`${channelTag} ${speakerLabel}：${m.text}`);
+      }
+      if (input.isNaturalChimeIn) {
+        lines.push('[自然参与机会] 当前没人点名你，以上是群里刚聊到的内容。若你觉得有意思、接得上话，请像群友一样简短自然地搭一句；若觉得没必要打扰，请只回复 [保持安静]。');
       }
 
       const payloadText = lines.join('\n');

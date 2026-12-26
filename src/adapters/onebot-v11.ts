@@ -388,7 +388,7 @@ export class OneBotV11Adapter implements QQAdapter {
     return `file:///${localPath.replace(/\\/g, '/')}`;
   }
 
-  private callAction(action: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  private callAction(action: string, params: Record<string, unknown>, timeoutMs = 8000): Promise<Record<string, unknown>> {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       return Promise.reject(new Error('OneBot WebSocket 未连接'));
     }
@@ -397,7 +397,8 @@ export class OneBotV11Adapter implements QQAdapter {
       const timer = setTimeout(() => {
         this.pendingEchoes.delete(echo);
         reject(new Error(`动作 ${action} 等待回执超时`));
-      }, 8000);
+      }, timeoutMs);
+      timer.unref();
 
       this.pendingEchoes.set(echo, { resolve, reject, timer });
       this.ws!.send(JSON.stringify({ action, params, echo }));
@@ -506,7 +507,9 @@ export class OneBotV11Adapter implements QQAdapter {
           const localPath = String(seg.data?.path || '').trim();
           mediaFile = file || undefined;
           mediaUrl = url || undefined;
-          mediaDescription = await this.describeIncomingVoice(messageId, file, localPath, url);
+          const voiceInfo = await this.describeIncomingVoice(messageId, file, localPath, url);
+          mediaDescription = voiceInfo.description;
+          if (voiceInfo.localPath) mediaLocalPath = voiceInfo.localPath;
         }
       }
     } else if (typeof frame.raw_message === 'string') {
@@ -652,41 +655,75 @@ export class OneBotV11Adapter implements QQAdapter {
     }
   }
 
-  /** 解析入站 QQ 语音条：尝试平台转写(fetch_ptt_text)与取本地路径(get_record)，绝不返回空消息 */
+  /** 解析入站 QQ 语音条：兼容 NapCat(voice_msg_to_text) / LLOneBot(fetch_ptt_text) / get_record(本地或base64落盘) + ASR 兜底 */
   private async describeIncomingVoice(
     messageId: string,
     file: string,
     localPath: string,
     url: string,
-  ): Promise<string> {
+  ): Promise<{ description: string; localPath?: string; transcript?: string }> {
     let transcript = '';
-    let resolvedFile = localPath;
+    let resolvedFile = localPath && fs.existsSync(localPath) ? localPath : '';
+    const msgIdArg = Number(messageId) || messageId;
 
-    // 1. 尝试调用 OneBot 平台自带语音转文字（部分实现支持，如 NapCat/SnowLuma/LLOneBot）
+    // 1. 并发探测 NapCat(voice_msg_to_text) 与 LLOneBot/Lagrange(fetch_ptt_text) 语音转文字，谁先返回有效文字立刻采用，零等待浪费
+    const extractPttText = (resp: Record<string, unknown>): string => {
+      if (resp.retcode !== 0 && resp.status !== 'ok') return '';
+      const d = resp.data;
+      if (typeof d === 'string' && d.trim()) return d.trim();
+      if (d && typeof d === 'object') {
+        const obj = d as Record<string, unknown>;
+        return String(obj.text || obj.result || obj.content || '').trim();
+      }
+      return '';
+    };
     try {
-      const pttResp = await this.callAction('fetch_ptt_text', {
-        message_id: Number(messageId) || messageId,
-      });
-      const d = (pttResp.data ?? pttResp) as Record<string, unknown>;
-      const t = String(d.text || d.result || '').trim();
-      if (t) transcript = t;
+      transcript = await Promise.any(
+        (['voice_msg_to_text', 'fetch_ptt_text'] as const).map(async (actionName) => {
+          const resp = await this.callAction(actionName, { message_id: msgIdArg }, 2500);
+          const txt = extractPttText(resp);
+          if (!txt) throw new Error('empty');
+          return txt;
+        }),
+      );
     } catch {
-      // 不支持则安静跳过
+      // 两个原生转写接口均未返回有效文字时继续走 get_record + ASR 兜底
     }
 
-    // 2. 若还没有本地音频路径，尝试通过 get_record 获取本地文件/路径
+    // 2. 若还没有可访问的本机音频路径，调用 get_record 获取 wav/mp3 或 base64 并缓存到本机 media-cache
     if (!resolvedFile && file) {
-      try {
-        const recResp = await this.callAction('get_record', { file, out_format: 'wav' });
-        const d = (recResp.data ?? {}) as Record<string, unknown>;
-        const f = String(d.file || d.path || '').trim();
-        if (f) resolvedFile = f;
-      } catch {
-        // 不支持则保留原 file/url
+      for (const fmt of ['wav', 'mp3'] as const) {
+        if (resolvedFile) break;
+        try {
+          const recResp = await this.callAction('get_record', { file, out_format: fmt }, 2500);
+          if (recResp.retcode !== 0 && recResp.status !== 'ok') continue;
+          const d = (recResp.data ?? {}) as Record<string, unknown>;
+          const f = String(d.file || d.path || '').trim();
+          if (f && fs.existsSync(f)) {
+            resolvedFile = f;
+            break;
+          }
+          const b64 = String(d.base64 || '').trim();
+          if (b64 && this.options.mediaCacheDir) {
+            fs.mkdirSync(this.options.mediaCacheDir, { recursive: true });
+            const safeId = messageId.replace(/[^a-zA-Z0-9_-]/g, '_');
+            const outPath = path.join(this.options.mediaCacheDir, `voice-${safeId}.${fmt}`);
+            const buf = Buffer.from(b64.replace(/^data:[^;]+;base64,/, ''), 'base64');
+            if (buf.length > 0 && buf.length <= (this.options.maxMediaMb ?? 16) * 1024 * 1024) {
+              fs.writeFileSync(outPath, buf);
+              resolvedFile = outPath;
+              break;
+            }
+          }
+          const recUrl = String(d.url || '').trim();
+          if (recUrl && !url) url = recUrl;
+        } catch {
+          // 继续尝试下一种格式
+        }
       }
     }
 
-    // 3. 若平台不支持 fetch_ptt_text，但拿到了本地音频路径或远程 URL 且配置了 ASR 兜底，则调用兜底转写
+    // 3. 若平台原生未返回文字，但拿到了本地音频路径或远程 URL 且配置了 ASR 兜底，则调用兜底转写
     const asrTarget = resolvedFile || url;
     if (!transcript && asrTarget && this.options.asrFallback) {
       try {
@@ -699,10 +736,14 @@ export class OneBotV11Adapter implements QQAdapter {
 
     const parts: string[] = [];
     if (transcript) parts.push(`语音转写：「${transcript}」`);
-    else parts.push('发来一条QQ语音条（当前接入端未提供自动转写）');
+    else parts.push('发来一条QQ语音条（QQ网关未返回转写，且未启用 ASR 兜底）');
     const ref = resolvedFile || url || file;
     if (ref) parts.push(`音频=${ref}`);
-    return `[${parts.join('，')}]`;
+    return {
+      description: `[${parts.join('，')}]`,
+      localPath: resolvedFile || undefined,
+      transcript: transcript || undefined,
+    };
   }
 
   /** 解析合并转发聊天记录（最多取前 12 条，防上下文撑爆） */

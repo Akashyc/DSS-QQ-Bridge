@@ -280,6 +280,12 @@ export class DshHeadlessDriver implements HostDriver {
     if (emojiHint.fullRule) {
       parts.push(`[表情策略] ${emojiHint.fullRule}`);
     }
+    if (input.recentContext && input.recentContext.length > 0) {
+      parts.push('[本群近期公开对话]');
+      for (const ctxMsg of input.recentContext) {
+        parts.push(`- ${ctxMsg.isBot ? '你(刚才说)' : ctxMsg.senderName}：${ctxMsg.text}`);
+      }
+    }
     if (input.quotedMessage) {
       parts.push(`[引用消息] ${input.quotedMessage.senderName}：「${input.quotedMessage.text}」`);
     }
@@ -292,6 +298,9 @@ export class DshHeadlessDriver implements HostDriver {
         : '用户本人（请沿用你平时对用户的称呼，勿用QQ网名）'
       : input.speakerDisplayName;
     parts.push(`${speakerLabel}：${merged}`);
+    if (input.isNaturalChimeIn) {
+      parts.push('[自然参与机会] 若想自然搭腔请简短回一句；若不想打扰请只回复 [保持安静]。');
+    }
     return parts.join('\n');
   }
 }

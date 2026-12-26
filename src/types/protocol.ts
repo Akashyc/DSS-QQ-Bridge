@@ -79,6 +79,15 @@ export interface HostTurnInput {
     mediaMimeType?: string;
     mediaUrl?: string;
   };
+  /** 同群近期公开上下文（供 Agent 理解前几句群友聊天与语音转写，严格同群隔离） */
+  recentContext?: Array<{
+    senderName: string;
+    text: string;
+    timestamp: number;
+    isBot?: boolean;
+  }>;
+  /** 是否为「自然参与」无点名插话机会（允许 Agent 自主判断回复 [保持安静]） */
+  isNaturalChimeIn?: boolean;
   allowedCapabilities: {
     voice: boolean;
     imagePicker: boolean;

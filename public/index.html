@@ -1778,11 +1778,11 @@
                 })}
                 ${renderSettingRow({
                   title: '自然参与取材与冷却',
-                  desc: '内存暂存的群消息时间窗、最多条数与两次主动搭话的最短冷却间隔。',
+                  desc: '内存暂存的群消息时间窗、最多条数与两次自然插话的冷却间隔（冷却填 0 表示不限制，默认 1 分钟）。',
                   field: r.naturalIntervalMin,
-                  controlHtml: `<input type="number" min="15" max="300" value="${r.naturalWindowSec.effectiveValue}" style="width:66px;" onchange="setOverride('${s.sessionId}','naturalWindowSec',Number(this.value))" /><span class="muted">秒 ·</span>
+                  controlHtml: `<input type="number" min="15" max="600" value="${r.naturalWindowSec.effectiveValue}" style="width:66px;" onchange="setOverride('${s.sessionId}','naturalWindowSec',Number(this.value))" /><span class="muted">秒 ·</span>
                     <input type="number" min="2" max="20" value="${r.naturalMaxMsgs.effectiveValue}" style="width:58px;" onchange="setOverride('${s.sessionId}','naturalMaxMsgs',Number(this.value))" /><span class="muted">条 · 冷却</span>
-                    <input type="number" min="1" max="60" value="${r.naturalIntervalMin.effectiveValue}" style="width:58px;" onchange="setOverride('${s.sessionId}','naturalIntervalMin',Number(this.value))" /><span class="muted">分</span>`,
+                    <input type="number" min="0" max="60" value="${r.naturalIntervalMin.effectiveValue}" style="width:58px;" onchange="setOverride('${s.sessionId}','naturalIntervalMin',Math.max(0, Number(this.value)||0))" /><span class="muted">分</span>`,
                 })}
                 ${renderSettingRow({
                   title: '每分钟回复限频（防刷屏）',

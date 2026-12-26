@@ -498,7 +498,20 @@ export class CodexAppServerDriver implements HostDriver {
         input.channelType === 'group'
           ? `[QQ群 ${input.channelName}(${input.channelId}) sessionId=${currentSessionId}；发语音/图请用 QQ MCP 工具，勿把本机路径贴进群聊${emojiExtra}]`
           : `[QQ私聊 sessionId=${currentSessionId}；发语音/图请用 QQ MCP 工具，勿贴本机路径${emojiExtra}]`;
-      const userPrompt = input.messages.map((m) => `${channelTag} ${speakerLabel}：${m.text}`).join('\n');
+      const promptLines: string[] = [];
+      if (input.recentContext && input.recentContext.length > 0) {
+        promptLines.push('[本群近期公开对话（供理解前情，包含群友消息与语音转写）]');
+        for (const ctxMsg of input.recentContext) {
+          promptLines.push(`- ${ctxMsg.isBot ? '你(刚才说)' : ctxMsg.senderName}：${ctxMsg.text}`);
+        }
+      }
+      for (const m of input.messages) {
+        promptLines.push(`${channelTag} ${speakerLabel}：${m.text}`);
+      }
+      if (input.isNaturalChimeIn) {
+        promptLines.push('[自然参与机会] 当前没人点名你。若想自然搭腔请简短回一句；若不想打扰请只回复 [保持安静]。');
+      }
+      const userPrompt = promptLines.join('\n');
 
       const turnInput: Array<Record<string, unknown>> = [{ type: 'text', text: userPrompt }];
       for (const img of (input.images ?? []).slice(0, 4)) {

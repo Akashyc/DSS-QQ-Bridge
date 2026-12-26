@@ -89,6 +89,11 @@ export class DSSQQBridgeEngine {
   private readonly emptyAtWindows = new Map<string, number>();
   private readonly naturalBuffers = new Map<string, Array<{ senderName: string; text: string; timestamp: number }>>();
   private readonly naturalLastCheck = new Map<string, number>();
+  /** 同群近期公开上下文缓存（含未点名群友发言与语音转写，严格按群隔离，最多 12 条 / 10 分钟） */
+  private readonly recentGroupContext = new Map<
+    string,
+    Array<{ eventId?: string; senderName: string; text: string; timestamp: number; isBot?: boolean }>
+  >();
   /** 按 QQ 会话串行化宿主对话轮次，杜绝同群长任务未完时下一条消息抢读旧输出导致串台 */
   private readonly sessionTurnQueues = new Map<string, Promise<void>>();
   private readonly followUps = new Map<string, FollowUpState>();
@@ -184,6 +189,16 @@ export class DSSQQBridgeEngine {
       a.workspaceDir = a.workspaceDir || process.cwd();
       a.defaults.private = { ...DEFAULT_PRIVATE_PREFERENCES, ...a.defaults.private };
       a.defaults.group = { ...DEFAULT_GROUP_PREFERENCES, ...a.defaults.group };
+      // 若账号群聊默认仍停留在旧版过严的 60秒/6条/5分钟 默认三元组，平滑升级到更自然的 180秒/10条/1分钟
+      if (
+        a.defaults.group.naturalWindowSec === 60 &&
+        a.defaults.group.naturalMaxMsgs === 6 &&
+        a.defaults.group.naturalIntervalMin === 5
+      ) {
+        a.defaults.group.naturalWindowSec = 180;
+        a.defaults.group.naturalMaxMsgs = 10;
+        a.defaults.group.naturalIntervalMin = 1;
+      }
       if (a.adapterKind !== 'sandbox') {
         a.connected = false;
       }
@@ -2490,6 +2505,21 @@ export class DSSQQBridgeEngine {
     const driver = this.drivers.get(effectiveDriverId) ?? this.drivers.get(acc.driverId)!;
     const resolved = resolveSessionPreferences(acc, sess, driver.capabilities);
 
+    // 5b. 将开放群聊里的公开消息（含语音转写与图片描述）收入本群近期短期上下文，避免 Agent 听不到刚才群友的话或语音
+    if (event.channelType === 'group') {
+      const ctxText = [event.text, event.mediaDescription].filter(Boolean).join(' ').trim();
+      if (ctxText) {
+        const who = isOwner && acc.ownerDisplayName?.trim() ? acc.ownerDisplayName.trim() : event.senderName;
+        this.recordGroupContext(sessionId, {
+          eventId: event.eventId,
+          senderName: who,
+          text: ctxText,
+          timestamp: event.timestamp,
+          isBot: false,
+        });
+      }
+    }
+
     // 6. 静默模式与免打扰检查
     if (resolved.participationMode.effectiveValue === 'silent') {
       return this.skipWithReason(acc, sessionId, event, '未点名跳过', 'SILENT_MODE', '会话处于完全静默模式');
@@ -2527,17 +2557,20 @@ export class DSSQQBridgeEngine {
     }
 
     const triggerCheck = this.checkTrigger(event, sess, resolved, isOwner);
+    let triggeredByNatural = false;
     if (!triggerCheck.triggered) {
+      const hasNaturalContent = Boolean(event.text.trim() || event.mediaDescription?.trim());
       if (
         event.channelType === 'group' &&
         resolved.participationMode.effectiveValue === 'natural' &&
-        event.text.trim() &&
+        hasNaturalContent &&
         !isMarkedBot
       ) {
         const naturalTriggered = this.collectAndMaybeTriggerNatural(sess, resolved, event);
         if (!naturalTriggered) {
-          return this.skipWithReason(acc, sessionId, event, '未点名跳过', 'NATURAL_BUFFERED', '已收入自然参与短消息窗口，暂保持安静');
+          return this.skipWithReason(acc, sessionId, event, '未点名跳过', 'NATURAL_BUFFERED', '已收入群聊上下文与自然参与窗口，暂保持安静');
         }
+        triggeredByNatural = true;
       } else {
         return this.skipWithReason(acc, sessionId, event, '未点名跳过', 'NOT_TRIGGERED', triggerCheck.reason);
       }
@@ -2622,19 +2655,19 @@ export class DSSQQBridgeEngine {
       senderName: event.senderName,
       text: event.text || event.mediaDescription || (event.isPoke ? '（戳了戳机器人）' : '（媒体消息）'),
       tag: pacingDecision.waitMs > 0 ? '等待连发' : '已接话',
-      detail: `${triggerCheck.reason} · ${pacingDecision.reason}`,
+      detail: `${triggeredByNatural ? '自然参与插话' : triggerCheck.reason} · ${pacingDecision.reason}`,
       mediaBadge,
     });
 
     if (pacingDecision.waitMs <= 0) {
       this.mergeBuffers.delete(bufKey);
-      await this.executeTurn(acc, sess, driver, resolved, buffer.events, isOwner);
+      await this.executeTurn(acc, sess, driver, resolved, buffer.events, isOwner, triggeredByNatural);
     } else {
       buffer.timer = setTimeout(() => {
         const ready = this.mergeBuffers.get(bufKey);
         if (!ready) return;
         this.mergeBuffers.delete(bufKey);
-        void this.executeTurn(acc, sess, driver, resolved, ready.events, isOwner);
+        void this.executeTurn(acc, sess, driver, resolved, ready.events, isOwner, triggeredByNatural);
       }, pacingDecision.waitMs);
     }
 
@@ -2662,9 +2695,10 @@ export class DSSQQBridgeEngine {
     resolved: ResolvedSessionPreferences,
     events: IncomingMessageEvent[],
     isOwner: boolean,
+    isNaturalChimeIn = false,
   ): Promise<void> {
     return this.enqueueSessionTurn(sess.sessionId, () =>
-      this.runSessionTurnSerialized(acc, sess, driver, resolved, events, isOwner),
+      this.runSessionTurnSerialized(acc, sess, driver, resolved, events, isOwner, isNaturalChimeIn),
     );
   }
 
@@ -2675,6 +2709,7 @@ export class DSSQQBridgeEngine {
     resolved: ResolvedSessionPreferences,
     events: IncomingMessageEvent[],
     isOwner: boolean,
+    isNaturalChimeIn = false,
   ): Promise<void> {
     if (!this.globalEnabled || acc.paused || !sess.open || sess.paused) return;
 
@@ -2751,6 +2786,18 @@ export class DSSQQBridgeEngine {
     let intermediateChain = Promise.resolve();
     const turnExtractedMedia: Array<{ kind: 'voice' | 'image'; localPath: string }> = [];
 
+    // 整理本群近期公开上下文（排除本轮正在处理的这几条，保留最近 8 条供 Agent 了解前情）
+    const currentEventIds = new Set(events.map((e) => e.eventId));
+    const recentContext =
+      sess.channelType === 'group'
+        ? (this.recentGroupContext.get(sess.sessionId) ?? [])
+            .filter((item) => !item.eventId || !currentEventIds.has(item.eventId))
+            .slice(-8)
+            .map(({ senderName, text, timestamp, isBot }) => ({ senderName, text, timestamp, isBot }))
+        : undefined;
+
+    const isSilentMarker = (txt: string) => /^[\s\[【]*(?:保持安静|SILENT|NO_REPLY)[\]】\s。！!.]*$/i.test(txt.trim());
+
     const turnResult = await driver.runTurn({
       sessionKey: `${acc.accountId}:${sess.sessionId}`,
       channelType: sess.channelType,
@@ -2770,6 +2817,8 @@ export class DSSQQBridgeEngine {
       messages: normalizedMessages,
       images: multimodalImages.length > 0 ? multimodalImages : undefined,
       quotedMessage: quoted,
+      recentContext: recentContext && recentContext.length > 0 ? recentContext : undefined,
+      isNaturalChimeIn,
       allowedCapabilities: {
         voice: resolved.voiceReply.effectiveValue !== 'off' && canUseFeature(sess.permissions.voice),
         imagePicker: resolved.imageReply.effectiveValue !== 'off' && canUseFeature(sess.permissions.imagePicker),
@@ -2786,6 +2835,7 @@ export class DSSQQBridgeEngine {
       allowIntermediateSteps: resolved.multiStepReply.effectiveValue,
       onIntermediateStep: (transitionText) => {
         if (!transitionText.trim()) return;
+        if (isNaturalChimeIn && isSilentMarker(transitionText)) return;
         const parsed = this.extractAndStripLocalMediaLinks(transitionText);
         for (const item of parsed.extractedMedia) turnExtractedMedia.push(item);
         if (!parsed.cleanedText) return;
@@ -2834,14 +2884,15 @@ export class DSSQQBridgeEngine {
       this.persistState();
     }
 
-    if (turnResult.status !== 'completed' || turnResult.staySilent) {
-      const errMsg = turnResult.error || '本轮未产出回复';
+    if (turnResult.status !== 'completed' || turnResult.staySilent || (isNaturalChimeIn && turnResult.replyText && isSilentMarker(turnResult.replyText))) {
+      const choseSilent = Boolean(isNaturalChimeIn && turnResult.replyText && isSilentMarker(turnResult.replyText));
+      const errMsg = choseSilent ? '自然参与判断本句无需打扰，已保持安静' : turnResult.error || '本轮未产出回复';
       this.pushDiagnostic({
         accountId: acc.accountId,
         sessionId: sess.sessionId,
         stage: 'host',
-        outcome: turnResult.status === 'cancelled' ? 'cancelled' : 'failed',
-        reasonCode: turnResult.status === 'cancelled' ? 'TURN_CANCELLED' : 'HOST_FAILED',
+        outcome: choseSilent ? 'skipped' : turnResult.status === 'cancelled' ? 'cancelled' : 'failed',
+        reasonCode: choseSilent ? 'NATURAL_CHOSE_SILENT' : turnResult.status === 'cancelled' ? 'TURN_CANCELLED' : 'HOST_FAILED',
         summary: errMsg,
         latencyMs: Date.now() - startMs,
       });
@@ -3196,30 +3247,60 @@ export class DSSQQBridgeEngine {
     return removed;
   }
 
+  private recordGroupContext(
+    sessionId: string,
+    entry: { eventId?: string; senderName: string; text: string; timestamp: number; isBot?: boolean },
+  ): void {
+    const now = Date.now();
+    const ttlMs = 10 * 60_000;
+    const list = (this.recentGroupContext.get(sessionId) ?? []).filter((m) => now - m.timestamp <= ttlMs);
+    list.push(entry);
+    while (list.length > 12) list.shift();
+    this.recentGroupContext.set(sessionId, list);
+  }
+
   private collectAndMaybeTriggerNatural(
     sess: SessionConfig,
     resolved: ResolvedSessionPreferences,
     event: IncomingMessageEvent,
   ): boolean {
     const now = Date.now();
-    const windowMs = resolved.naturalWindowSec.effectiveValue * 1000;
-    const maxMsgs = resolved.naturalMaxMsgs.effectiveValue;
-    const intervalMs = resolved.naturalIntervalMin.effectiveValue * 60_000;
+    const windowMs = Math.max(30, resolved.naturalWindowSec.effectiveValue) * 1000;
+    const maxMsgs = Math.max(2, resolved.naturalMaxMsgs.effectiveValue);
+    const intervalMs = Math.max(0, resolved.naturalIntervalMin.effectiveValue) * 60_000;
+    const content = [event.text, event.mediaDescription].filter(Boolean).join(' ').trim();
+    if (!content) return false;
 
     const list = (this.naturalBuffers.get(sess.sessionId) ?? []).filter((m) => now - m.timestamp <= windowMs);
-    list.push({ senderName: event.senderName, text: event.text, timestamp: now });
+    list.push({ senderName: event.senderName, text: content, timestamp: now });
     while (list.length > maxMsgs) list.shift();
     this.naturalBuffers.set(sess.sessionId, list);
 
     const lastCheck = this.naturalLastCheck.get(sess.sessionId) ?? 0;
-    if (now - lastCheck < intervalMs || list.length < 2) {
+    if (intervalMs > 0 && lastCheck > 0 && now - lastCheck < intervalMs) {
       return false;
     }
+
     const topics = (resolved.naturalTopics.effectiveValue ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean);
-    const hit =
-      topics.length > 0
-        ? topics.some((t) => event.text.toLowerCase().includes(t))
-        : /[？?吗呢吧！!]|大家|觉得|推荐|怎么|为什么/.test(event.text);
+    if (topics.length > 0) {
+      const hit = topics.some((t) => content.toLowerCase().includes(t));
+      if (hit) this.naturalLastCheck.set(sess.sessionId, now);
+      return hit;
+    }
+
+    // 过滤单字符无意义标点噪音（如 "." / "1"）
+    if (!event.mediaType && content.length <= 1) {
+      return false;
+    }
+
+    // 未配置话题词时：命中自然互动/疑问/笑声/语音转写，或窗口内已有 2 条以上对话（群里聊起来了）均可自然参与
+    const hasInteractiveCue =
+      /[？?吗呢吧嘛呀啊哈草笑死乐绝了救命呜呜！!~]|hhh|大家|觉得|推荐|怎么|为什么|手滑|真假|有没有|看看|出来|一起|刚才|今天|晚上|语音转写/i.test(
+        content,
+      );
+    const recentBotActivity = this.followUps.get(sess.sessionId);
+    const groupJustSpokeWithBot = Boolean(recentBotActivity && recentBotActivity.expiresAt > now);
+    const hit = hasInteractiveCue || list.length >= 2 || groupJustSpokeWithBot;
     if (hit) {
       this.naturalLastCheck.set(sess.sessionId, now);
     }
@@ -3336,6 +3417,15 @@ export class DSSQQBridgeEngine {
         outcome: 'failed',
         reasonCode: 'QQ_ADAPTER_OFFLINE',
         summary: receiptNote,
+      });
+    }
+
+    if (channelType === 'group' && !deliveryFailed && finalText.trim()) {
+      this.recordGroupContext(sessionId, {
+        senderName: acc.botDisplayName || '你',
+        text: finalText.slice(0, 160),
+        timestamp: Date.now(),
+        isBot: true,
       });
     }
 
