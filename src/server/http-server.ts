@@ -213,9 +213,9 @@ export function createBridgeHttpServer(engine: DSSQQBridgeEngine) {
       }
 
       if (method === 'POST' && pathname === '/api/drivers/sessions') {
-        const body = await readJsonBody<{ accountId?: string }>(req);
+        const body = await readJsonBody<{ accountId?: string; driverId?: string }>(req);
         if (!body.accountId) return sendJson(res, 400, { ok: false, items: [], detail: '请先添加并选中一个机器人账号' });
-        const resList = await engine.listRemoteHostSessions(body.accountId);
+        const resList = await engine.listRemoteHostSessions(body.accountId, body.driverId);
         return sendJson(res, 200, resList);
       }
 

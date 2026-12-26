@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { promisify } from 'node:util';
 import type {
@@ -8,7 +10,7 @@ import type {
   HostTurnInput,
   HostTurnResult,
 } from '../types/protocol.js';
-import type { HostDriver } from './host-driver.js';
+import type { HostDriver, HostRemoteSessionSummary, HostRemoteWorkspaceSummary } from './host-driver.js';
 import { formatEmojiPolicyHint } from '../adapters/qq-faces.js';
 
 const execFileAsync = promisify(execFile);
@@ -29,27 +31,28 @@ interface ActiveTurnWaiter {
 }
 
 /**
- * 真实 Codex App Server 驱动
- * 严格按架构设计文档实现常驻 stdio JSON-RPC 2.0 连接：
- * - 启动专用 `codex app-server` 子进程并完成 `initialize` / `initialized` 握手
- * - 每个 QQ 会话独立调用 `thread/start` 并持久化 `threadId`，后续通过 `thread/resume` 续聊
- * - 通过 `turn/start` 执行单轮并监听 `turn/completed` 才交付最终回答，支持 `turn/interrupt` 在途取消
+ * 真实 Codex Desktop 桌面端驱动
+ * 自动定位本机安装的 OpenAI Codex 桌面端内核（无需额外安装 CLI）：
+ * - Windows 自动探测 WindowsApps 中的 OpenAI.Codex 桌面端内置内核，macOS 自动探测 /Applications/Codex.app
+ * - 与 Codex 桌面端共享同一份 ~/.codex 登录态、工作区、会话记录、MCP 与记忆
+ * - 支持拉取 Codex 桌面端真实工作区（project/list）、真实会话列表（thread/list）、新建隔离会话（thread/start）、多模态图片与回合中断
  */
 export class CodexAppServerDriver implements HostDriver {
   readonly id = 'codex-real-app-server';
   readonly capabilities: HostCapabilityManifest = {
     driverId: 'codex-real-app-server',
     hostType: 'codex',
-    displayName: '真实 Codex (App Server 驱动)',
+    displayName: 'Codex Desktop (桌面端接入)',
     runtimeKind: 'persistent',
     supportsIntermediateSteps: true,
     supportsNativeCancel: true,
     supportsNativeMultimodal: true,
     toolExecutionMode: 'host-mcp',
-    notes: '常驻 stdio JSON-RPC 连接本机 codex app-server，按 QQ 通道独立 thread/start 与 thread/resume，支持原生本地图片多模态与 turn/interrupt。',
+    notes: '直连本机 OpenAI Codex 桌面端内核，共享桌面端工作区、会话列表、MCP 与记忆，支持拉取/新建桌面端会话、原生多模态图片与回合中断。',
   };
 
   private command: string;
+  private resolvedDesktopBin: string | null = null;
   private args: string[];
   private cwd: string;
   private proc: ChildProcessWithoutNullStreams | null = null;
@@ -63,21 +66,92 @@ export class CodexAppServerDriver implements HostDriver {
   private readonly sessionActiveTurnId = new Map<string, string>();
 
   constructor(options: { command?: string; args?: string[]; cwd?: string } = {}) {
-    this.command = options.command || 'codex';
+    this.command = options.command || 'auto';
     this.args = options.args ?? ['app-server'];
     this.cwd = options.cwd || process.cwd();
   }
 
-  getConfig(): { command: string; cwd: string } {
-    return { command: this.command, cwd: this.cwd };
+  getConfig(): { command: string; cwd: string; detectedBinary?: string } {
+    return {
+      command: this.command,
+      cwd: this.cwd,
+      ...(this.resolvedDesktopBin ? { detectedBinary: this.resolvedDesktopBin } : {}),
+    };
   }
 
   updateConfig(patch: { command?: string; cwd?: string }): void {
-    if (patch.command && patch.command !== this.command) {
-      this.command = patch.command;
-      this.shutdown();
+    if (patch.command !== undefined) {
+      const nextCmd = patch.command.trim() || 'auto';
+      if (nextCmd !== this.command) {
+        this.command = nextCmd;
+        this.resolvedDesktopBin = null;
+        this.shutdown();
+      }
     }
     if (patch.cwd) this.cwd = patch.cwd;
+  }
+
+  /** 自动定位本机 Codex Desktop 内置内核可执行文件（零 CLI 依赖） */
+  private async resolveDesktopBinary(): Promise<string> {
+    const raw = (this.command || '').trim();
+    // 明确指定了自定义命令或绝对路径（如测试夹具传入 process.execPath，或用户手填路径）
+    if (raw && raw !== 'auto' && raw !== 'codex') {
+      return raw;
+    }
+    if (this.resolvedDesktopBin && fs.existsSync(this.resolvedDesktopBin)) {
+      return this.resolvedDesktopBin;
+    }
+
+    if (process.platform === 'win32') {
+      // 1) 查询微软商店安装的 OpenAI.Codex 桌面端安装目录
+      try {
+        const { stdout } = await execFileAsync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-Command',
+            "(Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction SilentlyContinue | Select-Object -First 1).InstallLocation",
+          ],
+          { timeout: 6000, windowsHide: true },
+        );
+        const installLoc = stdout.trim();
+        if (installLoc) {
+          const candidate = path.join(installLoc, 'app', 'resources', 'codex.exe');
+          if (fs.existsSync(candidate)) {
+            this.resolvedDesktopBin = candidate;
+            return candidate;
+          }
+        }
+      } catch {
+        // 继续尝试常见桌面端路径
+      }
+
+      // 2) 检查 LocalAppData 桌面端安装路径
+      const localAppData = process.env.LOCALAPPDATA || '';
+      const winCandidates = [
+        localAppData ? path.join(localAppData, 'Programs', 'Codex', 'resources', 'codex.exe') : '',
+        localAppData ? path.join(localAppData, 'Programs', 'OpenAI Codex', 'resources', 'codex.exe') : '',
+      ].filter(Boolean);
+      for (const c of winCandidates) {
+        if (fs.existsSync(c)) {
+          this.resolvedDesktopBin = c;
+          return c;
+        }
+      }
+    } else if (process.platform === 'darwin') {
+      const macCandidates = [
+        '/Applications/Codex.app/Contents/Resources/codex',
+        path.join(os.homedir(), 'Applications', 'Codex.app', 'Contents', 'Resources', 'codex'),
+      ];
+      for (const c of macCandidates) {
+        if (fs.existsSync(c)) {
+          this.resolvedDesktopBin = c;
+          return c;
+        }
+      }
+    }
+
+    return raw && raw !== 'auto' ? raw : 'codex';
   }
 
   shutdown(): void {
@@ -88,24 +162,27 @@ export class CodexAppServerDriver implements HostDriver {
     this.initialized = false;
     for (const [, rpc] of this.pendingRpc) {
       clearTimeout(rpc.timer);
-      rpc.reject(new Error('Codex App Server 已关闭'));
+      rpc.reject(new Error('Codex Desktop 内核连接已关闭'));
     }
     this.pendingRpc.clear();
   }
 
   async probe(_agentName: string, _soulId: string | null): Promise<HostProbeResult> {
     try {
-      const isWin = process.platform === 'win32';
-      const { stdout } = isWin
-        ? await execFileAsync('cmd.exe', ['/c', this.command, '--version'], { timeout: 6000 })
-        : await execFileAsync(this.command, ['--version'], { timeout: 6000 });
+      const bin = await this.resolveDesktopBinary();
+      const isDirectExe = path.isAbsolute(bin) && fs.existsSync(bin);
+      const { stdout } = isDirectExe
+        ? await execFileAsync(bin, ['--version'], { timeout: 6000, windowsHide: true })
+        : process.platform === 'win32'
+          ? await execFileAsync('cmd.exe', ['/c', bin, '--version'], { timeout: 6000, windowsHide: true })
+          : await execFileAsync(bin, ['--version'], { timeout: 6000 });
       return {
         online: true,
         authenticated: true,
         agentReady: true,
         soulReady: true,
         capabilities: this.capabilities,
-        reason: `已探测到本机 Codex CLI：${stdout.trim()}`,
+        reason: `已探测到本机 Codex Desktop 桌面端（${stdout.trim()}），可直接拉取桌面端工作区与会话`,
       };
     } catch {
       return {
@@ -114,24 +191,133 @@ export class CodexAppServerDriver implements HostDriver {
         agentReady: false,
         soulReady: false,
         capabilities: this.capabilities,
-        reason: `未在 PATH 中找到 "${this.command}"，请在「账号与多宿主驱动」填写本机 codex.exe 绝对路径后再探测`,
+        reason: '未检测到本机 OpenAI Codex 桌面端，请先安装并打开 Codex Desktop，或在下方备选路径手动指定内置内核位置',
       };
     }
+  }
+
+  async listHostWorkspaces(): Promise<HostRemoteWorkspaceSummary[]> {
+    const out: HostRemoteWorkspaceSummary[] = [];
+    const seenPaths = new Set<string>();
+    const addWs = (workspaceId: string, title: string, dirPath: string) => {
+      const cleanPath = dirPath.trim();
+      if (!cleanPath) return;
+      const key = cleanPath.toLowerCase();
+      if (seenPaths.has(key)) return;
+      seenPaths.add(key);
+      out.push({
+        workspaceId,
+        title: title.trim() || path.basename(cleanPath) || cleanPath,
+        path: cleanPath,
+        sessionIds: [],
+      });
+    };
+
+    try {
+      await this.ensureServerRunning();
+      const res = await this.rpcCall('project/list', {});
+      const list = (res.data ?? res.projects ?? res.items ?? []) as Array<{
+        id?: string;
+        name?: string;
+        roots?: Array<{ path?: string } | string>;
+      }>;
+      for (const proj of list) {
+        const firstRoot = proj.roots?.[0];
+        const rootPath = typeof firstRoot === 'string' ? firstRoot : firstRoot?.path || '';
+        if (rootPath) {
+          addWs(String(proj.id || rootPath), String(proj.name || path.basename(rootPath)), rootPath);
+        }
+      }
+    } catch {
+      // 回退到读取 Codex 桌面端本地全局状态里的项目列表
+    }
+
+    if (out.length === 0) {
+      try {
+        const stateFile = path.join(os.homedir(), '.codex', '.codex-global-state.json');
+        if (fs.existsSync(stateFile)) {
+          const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8')) as Record<string, unknown>;
+          const localProjects = parsed['local-projects'];
+          const entries = Array.isArray(localProjects)
+            ? localProjects
+            : localProjects && typeof localProjects === 'object'
+              ? Object.values(localProjects)
+              : [];
+          for (const item of entries) {
+            const p = item as { id?: string; name?: string; rootPaths?: string[] };
+            const firstPath = Array.isArray(p.rootPaths) ? p.rootPaths[0] : '';
+            if (firstPath) {
+              addWs(String(p.id || firstPath), String(p.name || path.basename(firstPath)), firstPath);
+            }
+          }
+        }
+      } catch {
+        // ignore fallback read error
+      }
+    }
+
+    return out;
+  }
+
+  async listHostSessions(): Promise<HostRemoteSessionSummary[]> {
+    await this.ensureServerRunning();
+    const res = await this.rpcCall('thread/list', { limit: 60 });
+    const rawList = (res.data ?? res.threads ?? res.items ?? []) as Array<{
+      id?: string;
+      name?: string;
+      preview?: string;
+      cwd?: string;
+      ephemeral?: boolean;
+      parentThreadId?: string | null;
+      updatedAt?: number | string;
+      createdAt?: number | string;
+    }>;
+
+    const items: HostRemoteSessionSummary[] = [];
+    for (const t of rawList) {
+      if (!t.id || t.ephemeral || t.parentThreadId) continue;
+      const rawTitle = (t.name || t.preview || '').replace(/\s+/g, ' ').trim();
+      const title = rawTitle ? rawTitle.slice(0, 48) : `Codex 会话 (${t.id.slice(0, 8)})`;
+      items.push({
+        hostSessionId: String(t.id),
+        title,
+        cwd: t.cwd ? String(t.cwd) : undefined,
+        updatedAt: typeof t.updatedAt === 'number' ? t.updatedAt : undefined,
+      });
+    }
+    return items;
+  }
+
+  async createHostSession(title?: string, cwd?: string): Promise<{ hostSessionId: string; title?: string }> {
+    await this.ensureServerRunning();
+    const res = await this.rpcCall('thread/start', { cwd: cwd || this.cwd });
+    const thread = (res.thread ?? res) as { id?: string };
+    const threadId = String(thread.id ?? `thread_${crypto.randomBytes(4).toString('hex')}`);
+    if (title?.trim()) {
+      try {
+        await this.rpcCall('thread/name/set', { threadId, name: title.trim() });
+      } catch {
+        // 部分版本不支持独立命名接口时忽略
+      }
+    }
+    return { hostSessionId: threadId, title: title?.trim() || threadId };
   }
 
   private async ensureServerRunning(): Promise<void> {
     if (this.proc && this.initialized) return;
 
+    const bin = await this.resolveDesktopBinary();
     const isWin = process.platform === 'win32';
-    const isDirectNode = this.command === process.execPath || this.command === 'node';
+    const isDirectExecutable =
+      bin === process.execPath || bin === 'node' || (path.isAbsolute(bin) && fs.existsSync(bin));
     const child =
-      isWin && !isDirectNode
-        ? spawn('cmd.exe', ['/c', this.command, ...this.args], {
+      isWin && !isDirectExecutable
+        ? spawn('cmd.exe', ['/c', bin, ...this.args], {
             cwd: this.cwd,
             stdio: ['pipe', 'pipe', 'pipe'],
             windowsHide: true,
           })
-        : spawn(this.command, this.args, {
+        : spawn(bin, this.args, {
             cwd: this.cwd,
             stdio: ['pipe', 'pipe', 'pipe'],
             windowsHide: true,
@@ -145,7 +331,8 @@ export class CodexAppServerDriver implements HostDriver {
     });
 
     await this.rpcCall('initialize', {
-      clientInfo: { name: 'dss_qq_bridge_demo', version: '0.1.0' },
+      clientInfo: { name: 'dss_qq_bridge', version: '0.2.5' },
+      capabilities: { experimentalApi: true },
     });
     this.sendRaw({ method: 'initialized' });
     this.initialized = true;

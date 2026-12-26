@@ -118,10 +118,9 @@ export class DSSQQBridgeEngine {
       ? path.join(path.dirname(options.stateFilePath), 'media-cache')
       : path.join(process.cwd(), 'data', 'media-cache');
     this.pruneOldMediaCache();
-    // 默认仅注册真实宿主驱动；模拟驱动仅在单元测试夹具模式下加载
+    // 默认仅注册两大桌面端宿主驱动（DSH Desktop 与 Codex Desktop，不注册 CLI 驱动）；模拟驱动仅在单元测试夹具模式下加载
     this.drivers.set(this.dshConnectorDriver.id, this.dshConnectorDriver);
     this.drivers.set(this.codexRealDriver.id, this.codexRealDriver);
-    this.drivers.set(this.dshRealDriver.id, this.dshRealDriver);
     if (options.enableTestFixtures) {
       for (const [id, drv] of createBuiltinDrivers()) {
         this.drivers.set(id, drv);
@@ -178,7 +177,10 @@ export class DSSQQBridgeEngine {
 
     this.accounts.clear();
     for (const a of saved.accounts) {
-      // 补齐新增默认字段；真实外部账号重启后默认未连接，等待用户手动连接测试
+      // 补齐新增默认字段；若旧配置指向已下线的 CLI 驱动，自动迁移至 DSH Desktop
+      if (a.driverId === 'dsh-real-headless') {
+        a.driverId = 'dsh-desktop-connector';
+      }
       a.workspaceDir = a.workspaceDir || process.cwd();
       a.defaults.private = { ...DEFAULT_PRIVATE_PREFERENCES, ...a.defaults.private };
       a.defaults.group = { ...DEFAULT_GROUP_PREFERENCES, ...a.defaults.group };
@@ -836,11 +838,14 @@ export class DSSQQBridgeEngine {
     }
   }
 
-  /** 拉取当前账号对应宿主里的真实会话列表（例如 DSH Desktop 的原生会话列表） */
-  async listRemoteHostSessions(accountId: string): Promise<{ ok: boolean; items: HostRemoteSessionSummary[]; detail?: string }> {
+  /** 拉取当前账号（或单会话覆盖宿主）对应的桌面端真实会话列表（DSH Desktop / Codex Desktop） */
+  async listRemoteHostSessions(
+    accountId: string,
+    overrideDriverId?: string,
+  ): Promise<{ ok: boolean; items: HostRemoteSessionSummary[]; detail?: string }> {
     const acc = this.accounts.get(accountId);
     if (!acc) return { ok: false, items: [], detail: '账号不存在' };
-    const drv = this.drivers.get(acc.driverId);
+    const drv = this.drivers.get(overrideDriverId || acc.driverId) ?? this.drivers.get(acc.driverId);
     if (!drv) return { ok: false, items: [], detail: '宿主驱动不存在' };
     if (!drv.listHostSessions) {
       return {

@@ -601,8 +601,7 @@
               </select>
               <select id="new-acc-driver">
                 <option value="dsh-desktop-connector">DSH Desktop（推荐）</option>
-                <option value="codex-real">Codex App Server</option>
-                <option value="dsh-real">DSH CLI</option>
+                <option value="codex-real-app-server">Codex Desktop</option>
               </select>
               <div class="row">
                 <button class="btn primary sm" style="flex:1;" onclick="submitNewAccount()">创建</button>
@@ -695,71 +694,53 @@
                 </div>
                 <div class="muted">每个 QQ 账号选一个默认宿主；<strong>如需同时用多个宿主</strong>，既可再添加 QQ 账号分别绑不同宿主，也可去「会话与规则 → 宿主会话」给单个群/私聊单独指定宿主。</div>
 
-                <!-- 3 列并排宿主选择卡片 -->
-                <div class="host-grid" id="driver-cards"></div>
+                <!-- 2 列并排桌面端宿主选择卡片（DSH Desktop / Codex Desktop） -->
+                <div class="host-grid" id="driver-cards" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr));"></div>
                 <div id="migration-preview-box" class="subpanel muted" style="display:none;"></div>
 
-                <!-- 宿主专属配置区（按当前所选宿主动态显示，互不杂糅） -->
-                <div id="host-cfg-dsh-connector" class="subpanel col">
+                <!-- 统一桌面端工作区选择区（DSH Desktop 与 Codex Desktop 均支持直接拉取真实工作区） -->
+                <div id="host-cfg-desktop" class="subpanel col">
                   <div class="row" style="justify-content:space-between;">
                     <span>当前工作区：<strong id="acc-ws-current" style="color:var(--accent);">--</strong></span>
                     <div class="row">
                       <span id="ws-fetch-status" class="muted"></span>
                       <button class="btn primary sm" onclick="loadRemoteHostWorkspaces()">🔄 拉取工作区</button>
-                      <button class="btn sm" onclick="probeDriver('dsh-desktop-connector')">🔍 探测 DSH</button>
+                      <button class="btn sm" id="btn-probe-active-host" onclick="probeActiveHost()">🔍 探测桌面端</button>
                     </div>
                   </div>
                   <div class="row">
                     <select id="host-ws-select" style="flex:1;" onchange="pickHostWorkspace()">
-                      <option value="">点击「🔄 拉取工作区」获取 DSH 真实工作区...</option>
+                      <option value="">点击「🔄 拉取工作区」获取当前桌面端真实工作区...</option>
                     </select>
                     <button class="btn primary sm" onclick="saveSelectedHostWorkspace()">应用工作区</button>
                   </div>
                   <details class="fold">
-                    <summary>备选设置：手动工作区路径 / DSH 插件端口与安装命令</summary>
+                    <summary>备选设置：手动工作区路径 / 当前桌面端连接参数</summary>
                     <div class="fold-body col">
                       <div class="row">
                         <span class="muted">手动路径：</span>
                         <input type="text" id="acc-workspace-input" placeholder="例如 C:\Workspace\QQ" style="flex:1;" />
                         <button class="btn sm" onclick="saveAccountResponder()">保存路径</button>
                       </div>
-                      <div class="row">
-                        <span class="muted">DSH 接入器：</span>
-                        <input type="text" id="real-dshc-url" value="http://127.0.0.1:3790" style="width:200px;" />
-                        <input type="password" id="real-dshc-token" placeholder="Token（可选）" style="width:140px;" />
-                        <button class="btn sm" onclick="saveRealDriver('dshConnector')">保存</button>
+                      <div id="host-cfg-dsh-connector" class="col">
+                        <div class="row">
+                          <span class="muted">DSH 接入器：</span>
+                          <input type="text" id="real-dshc-url" value="http://127.0.0.1:3790" style="width:200px;" />
+                          <input type="password" id="real-dshc-token" placeholder="Token（可选）" style="width:140px;" />
+                          <button class="btn sm" onclick="saveRealDriver('dshConnector')">保存</button>
+                        </div>
+                        <div class="muted">DSH 插件安装/更新：<code class="notranslate" translate="no">dsh plugin --profile desktop add file:C:/Workspace/DSS-Soul-System/DSS-QQ-Bridge/dsh-connector</code></div>
                       </div>
-                      <div class="muted">DSH 插件安装/更新：<code class="notranslate" translate="no">dsh plugin --profile desktop add file:C:/Workspace/DSS-Soul-System/DSS-QQ-Bridge/dsh-connector</code></div>
+                      <div id="host-cfg-codex" class="col" style="display:none;">
+                        <div class="row">
+                          <span class="muted">Codex Desktop 内核：</span>
+                          <input type="text" id="real-codex-cmd" value="auto" placeholder="auto（自动检测本机 OpenAI Codex 桌面端，无需 CLI）" style="flex:1;" />
+                          <button class="btn sm" onclick="saveRealDriver('codex')">保存并探测</button>
+                        </div>
+                        <div class="muted" id="codex-detected-hint">默认 <code>auto</code> 会自动定位本机已安装的 OpenAI Codex 桌面端，与其共享工作区、会话、MCP 和记忆。</div>
+                      </div>
                     </div>
                   </details>
-                </div>
-
-                <div id="host-cfg-codex" class="subpanel col" style="display:none;">
-                  <div class="row" style="justify-content:space-between;">
-                    <strong style="font-size:13.5px;">Codex App Server 本机配置</strong>
-                    <button class="btn sm" onclick="probeDriver('codex-real-app-server')">🔍 探测 Codex CLI</button>
-                  </div>
-                  <div class="row">
-                    <span class="muted">Codex 命令：</span>
-                    <input type="text" id="real-codex-cmd" value="codex" placeholder="codex 或绝对路径" style="width:180px;" />
-                    <span class="muted">工作目录：</span>
-                    <input type="text" id="real-codex-cwd" placeholder="例如 C:\Workspace\QQ" style="flex:1;" />
-                    <button class="btn primary sm" onclick="saveRealDriver('codex')">保存</button>
-                  </div>
-                </div>
-
-                <div id="host-cfg-dsh-cli" class="subpanel col" style="display:none;">
-                  <div class="row" style="justify-content:space-between;">
-                    <strong style="font-size:13.5px;">DSH Headless CLI 本机配置</strong>
-                    <button class="btn sm" onclick="probeDriver('dsh-real-headless')">🔍 探测 DSH CLI</button>
-                  </div>
-                  <div class="row">
-                    <span class="muted">Profile：</span>
-                    <input type="text" id="real-dsh-profile" value="headless" style="width:130px;" />
-                    <span class="muted">工作目录：</span>
-                    <input type="text" id="real-dsh-cwd" placeholder="例如 C:\Workspace\QQ" style="flex:1;" />
-                    <button class="btn primary sm" onclick="saveRealDriver('dsh')">保存</button>
-                  </div>
                 </div>
               </div>
 
@@ -1447,13 +1428,7 @@
         dshcUrl.value = STATE.realDriverConfigs.dshConnector.endpointUrl;
       }
       const codexCmd = document.getElementById('real-codex-cmd');
-      const codexCwd = document.getElementById('real-codex-cwd');
-      if (codexCmd && document.activeElement !== codexCmd) codexCmd.value = STATE.realDriverConfigs?.codex?.command || 'codex';
-      if (codexCwd && document.activeElement !== codexCwd) codexCwd.value = acc.workspaceDir || STATE.realDriverConfigs?.codex?.cwd || '';
-      const dshProf = document.getElementById('real-dsh-profile');
-      const dshCwd = document.getElementById('real-dsh-cwd');
-      if (dshProf && document.activeElement !== dshProf) dshProf.value = STATE.realDriverConfigs?.dsh?.profile || 'headless';
-      if (dshCwd && document.activeElement !== dshCwd) dshCwd.value = acc.workspaceDir || STATE.realDriverConfigs?.dsh?.cwd || '';
+      if (codexCmd && document.activeElement !== codexCmd) codexCmd.value = STATE.realDriverConfigs?.codex?.command || 'auto';
 
       // 切换对应宿主专属配置区
       const activeDrv = STATE.drivers.find(d => d.driverId === acc.driverId);
@@ -1461,13 +1436,18 @@
       if (badgeEl) badgeEl.textContent = activeDrv?.displayName || acc.driverId;
       document.getElementById('host-cfg-dsh-connector').style.display = acc.driverId === 'dsh-desktop-connector' ? 'flex' : 'none';
       document.getElementById('host-cfg-codex').style.display = acc.driverId === 'codex-real-app-server' ? 'flex' : 'none';
-      document.getElementById('host-cfg-dsh-cli').style.display = acc.driverId === 'dsh-real-headless' ? 'flex' : 'none';
+      const probeBtn = document.getElementById('btn-probe-active-host');
+      if (probeBtn) probeBtn.textContent = acc.driverId === 'codex-real-app-server' ? '🔍 探测 Codex Desktop' : '🔍 探测 DSH Desktop';
+      const codexHint = document.getElementById('codex-detected-hint');
+      const detBin = STATE.realDriverConfigs?.codex?.detectedBinary;
+      if (codexHint && detBin) {
+        codexHint.innerHTML = `✅ 已自动检测到本机 Codex Desktop 内核：<code class="notranslate" translate="no">${escapeHtml(detBin)}</code>`;
+      }
 
-      const iconMap = { 'dsh-desktop-connector': '🖥️', 'codex-real-app-server': '⚡', 'dsh-real-headless': '⌨️' };
+      const iconMap = { 'dsh-desktop-connector': '🖥️', 'codex-real-app-server': '⚡' };
       const shortNameMap = {
         'dsh-desktop-connector': 'DSH Desktop',
-        'codex-real-app-server': 'Codex App Server',
-        'dsh-real-headless': 'DSH CLI',
+        'codex-real-app-server': 'Codex Desktop',
       };
       document.getElementById('driver-cards').innerHTML = STATE.drivers.map(d => {
         const cur = d.driverId === acc.driverId;
@@ -1659,7 +1639,7 @@
             <div class="subpanel row" style="justify-content:space-between;">
               <div>
                 <strong style="font-size:13.5px;">多宿主路由：为当前会话单独指定宿主（可选）</strong>
-                <div class="muted">同一 QQ 号可以让私聊/熟人群连 DSH Desktop，工作群连 Codex App Server，互不冲突。</div>
+                <div class="muted">同一 QQ 号可以让私聊/熟人群连 DSH Desktop，工作群连 Codex Desktop，互不冲突。</div>
               </div>
               <select style="min-width:230px;" onchange="setSessionDriver('${s.sessionId}', this.value)">
                 <option value="" ${!s.driverId ? 'selected' : ''}>跟随账号默认宿主</option>
@@ -1676,7 +1656,7 @@
                   <button class="btn danger sm" onclick="resetHostSession('${s.sessionId}')">解绑</button>
                 </div>
               </div>
-              <div id="remote-host-sessions-box" class="muted">点右上角「🔄 拉取会话列表」，即可按名称选定 DSH 里现有的会话。</div>
+              <div id="remote-host-sessions-box" class="muted">点右上角「🔄 拉取会话列表」，即可按名称选定 DSH Desktop 或 Codex Desktop 里现有的会话。</div>
               <div id="bind-host-feedback" class="muted"></div>
               <details class="fold">
                 <summary>备选：查看底层 Session ID 或手动输入 ID</summary>
@@ -2298,31 +2278,25 @@
         });
         await probeDriver('dsh-desktop-connector');
       } else if (target === 'codex') {
-        const cwd = document.getElementById('real-codex-cwd').value.trim();
         await api('/api/drivers/config', {
           target,
-          command: document.getElementById('real-codex-cmd').value.trim() || 'codex',
-          cwd: cwd || undefined,
+          command: document.getElementById('real-codex-cmd').value.trim() || 'auto',
+          cwd: acc?.workspaceDir || undefined,
         });
-        if (acc && cwd) await api('/api/accounts/update', { accountId: acc.accountId, workspaceDir: cwd, workspaceName: cwd.split(/[\\/]/).pop() || cwd });
         await probeDriver('codex-real-app-server');
-      } else if (target === 'dsh') {
-        const cwd = document.getElementById('real-dsh-cwd').value.trim();
-        await api('/api/drivers/config', {
-          target,
-          profile: document.getElementById('real-dsh-profile').value.trim() || 'headless',
-          cwd: cwd || undefined,
-        });
-        if (acc && cwd) await api('/api/accounts/update', { accountId: acc.accountId, workspaceDir: cwd, workspaceName: cwd.split(/[\\/]/).pop() || cwd });
-        await probeDriver('dsh-real-headless');
       }
+    }
+    async function probeActiveHost() {
+      const acc = getSelectedAccount();
+      await probeDriver(acc?.driverId || 'dsh-desktop-connector');
     }
     async function probeDriver(driverId) {
       const res = await api('/api/drivers/probe', { driverId });
       const st = document.getElementById('ws-fetch-status');
       if (st && res.result) {
         st.style.color = res.result.online ? 'var(--ok)' : 'var(--warn)';
-        st.textContent = res.result.online ? '✅ DSH Desktop 在线' : `⚠ ${res.result.reason}`;
+        const label = driverId === 'codex-real-app-server' ? 'Codex Desktop' : 'DSH Desktop';
+        st.textContent = res.result.online ? `✅ ${label} 在线` : `⚠ ${res.result.reason}`;
       }
       await refreshState();
     }
@@ -2453,8 +2427,9 @@
     // 宿主会话拉取与绑定
     async function loadRemoteHostSessions(accountId) {
       const box = document.getElementById('remote-host-sessions-box');
-      box.textContent = '正在拉取宿主会话...';
-      const res = await api('/api/drivers/sessions', { accountId });
+      box.textContent = '正在拉取桌面端会话...';
+      const curSess = getSelectedSession();
+      const res = await api('/api/drivers/sessions', { accountId, driverId: curSess?.driverId || undefined });
       if (!res.ok) { box.style.color = 'var(--warn)'; box.textContent = `⚠ ${res.detail}`; return; }
       CACHED_REMOTE_SESSIONS = res.items || [];
       renderRemoteSessionDropdown(getSelectedSession().sessionId);
