@@ -951,14 +951,24 @@
               <details class="fold" style="margin-top:4px;">
                 <summary>🔍 在线表情搜索源设置（可选，突破公共限流）</summary>
                 <div class="fold-body col">
-                  <div class="muted">默认使用免费公共中文表情包接口（高峰可能限流）。可免费注册 APIHZ 填入个人 ID/Key，或填你自己的检索接口 URL（支持 <code>{query}</code> 占位）。</div>
-                  <div class="row">
-                    <input type="text" id="stk-apihz-id" placeholder="APIHZ ID（可选）" style="flex:1;" />
-                    <input type="password" id="stk-apihz-key" placeholder="APIHZ Key（留空沿用已保存）" style="flex:1;" />
+                  <div class="subpanel stack-sm" style="gap:6px;font-size:12.5px;">
+                    <strong>📖 新手 1 分钟配置指南（不配也能用，配了不限流）</strong>
+                    <div class="muted">
+                      <strong>什么时候需要配？</strong> 默认已内置公共测试通道，但多人共用高峰会限流。花 1 分钟免费申请个人 Key 即可稳定在线搜图：<br />
+                      <strong>① 打开官网注册：</strong> 访问 <a href="https://www.apihz.cn/" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600;">接口盒子 apihz.cn ↗</a> 免费注册并登录；<br />
+                      <strong>② 复制凭据：</strong> 在控制台首页的「开发者信息」里复制你的 <strong>用户 ID</strong> 和 <strong>通讯秘钥 Key</strong>；<br />
+                      <strong>③ 填入并测试：</strong> 贴到下面两个框，点「保存搜索源」，再点「🧪 搜一张测试」看到绿字即完成。<br />
+                      <span style="opacity:.85;">（如果你自建了表情搜索接口，前两项留空，只在第三栏填 JSON 接口地址，支持返回 <code>{"items":[{"url":"..."}]}</code> 或 <code>{"res":["..."]}</code>。）</span>
+                    </div>
                   </div>
-                  <input type="text" id="stk-custom-url" placeholder="或自定义表情搜索 JSON 接口 URL（可选，如 http://127.0.0.1:9000/search?q={query}）" />
+                  <div class="row">
+                    <input type="text" id="stk-apihz-id" placeholder="APIHZ 用户 ID（可选）" style="flex:1;" />
+                    <input type="password" id="stk-apihz-key" placeholder="APIHZ 秘钥 Key（留空沿用已保存）" style="flex:1;" />
+                  </div>
+                  <input type="text" id="stk-custom-url" class="notranslate" translate="no" placeholder="或自建表情搜索 JSON 接口 URL（可选，支持 {query} 占位）" />
                   <div class="row">
                     <button class="btn primary sm" onclick="saveStickerSearchConfig()">保存搜索源</button>
+                    <button class="btn sm" onclick="testStickerDiscovery()">🧪 搜一张测试</button>
                     <span id="stk-search-msg" class="muted"></span>
                   </div>
                 </div>
@@ -970,19 +980,36 @@
                 <div class="card-title">🎤 QQ 语音入站转写（ASR）兜底</div>
                 <span class="badge">可选</span>
               </div>
-              <div class="muted">仅用于把<strong>别人发到 QQ 的语音消息</strong>转成文字喂给 Agent（不负责语音合成）。默认先用 OneBot 网关自带转写；若网关不支持 <code>fetch_ptt_text</code>，可填 Whisper / SenseVoice 接口兜底。</div>
+              <div class="muted">仅用于把<strong>别人发到 QQ 的语音条</strong>转成文字喂给 Agent（不负责语音合成）。如果你用的 NapCat 发语音已经能正常转出文字，<strong>这里完全不用开</strong>；仅在日志提示「未获取到转写」时按下面步骤开启即可。</div>
+
+              <div class="row" style="gap:6px;">
+                <span class="muted" style="font-size:12px;">一键填预设：</span>
+                <button class="btn xs" onclick="applyAsrPreset('siliconflow')">🇨🇳 硅基流动（免费 SenseVoice）</button>
+                <button class="btn xs" onclick="applyAsrPreset('openai')">🌍 OpenAI Whisper</button>
+                <button class="btn xs" onclick="applyAsrPreset('local')">💻 本机 Whisper</button>
+              </div>
+
               <label class="row-nowrap muted" style="cursor:pointer;">
                 <input type="checkbox" id="asr-enabled" /> 启用 ASR 兜底转写
               </label>
-              <input type="text" id="asr-url" placeholder="例如 https://api.siliconflow.cn/v1/audio/transcriptions" />
+              <input type="text" id="asr-url" class="notranslate" translate="no" placeholder="例如 https://api.siliconflow.cn/v1/audio/transcriptions" />
               <div class="row">
-                <input type="text" id="asr-model" placeholder="模型名（如 FunAudioLLM/SenseVoiceSmall）" style="flex:1;" />
-                <input type="password" id="asr-key" placeholder="API Key（留空沿用已保存）" style="flex:1;" />
+                <input type="text" id="asr-model" class="notranslate" translate="no" placeholder="模型名（如 FunAudioLLM/SenseVoiceSmall）" style="flex:1;" />
+                <input type="password" id="asr-key" placeholder="API Key（留空沿用已保存，仅存本机）" style="flex:1;" />
               </div>
               <div class="row">
                 <button class="btn primary sm" onclick="saveAsrConfig()">保存 ASR 配置</button>
                 <span id="asr-save-msg" class="muted"></span>
               </div>
+
+              <details class="fold" style="margin-top:2px;">
+                <summary>📖 1 分钟免费配置「硅基流动」语音转写教程（推荐）</summary>
+                <div class="fold-body muted" style="line-height:1.7;">
+                  <strong>① 一键填地址与模型：</strong> 点击上方 <strong>「🇨🇳 硅基流动（免费 SenseVoice）」</strong>，系统会自动填好接口地址和 <code>FunAudioLLM/SenseVoiceSmall</code>（识别中文、口语与方言极准，且免费额度充足）；<br />
+                  <strong>② 获取 API Key：</strong> 打开 <a href="https://cloud.siliconflow.cn/account/ak" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600;">硅基流动密钥页 cloud.siliconflow.cn ↗</a>，登录后点「新建 API 密钥」并复制 <code>sk-...</code>；<br />
+                  <strong>③ 启用并保存：</strong> 把密钥粘到上方 API Key 框，勾选「启用 ASR 兜底转写」，点「保存 ASR 配置」即可生效（密钥隔离存在你电脑本地 <code>data/credentials.local.json</code>，绝不会外泄）。
+                </div>
+              </details>
             </div>
           </div>
         </div>
@@ -2354,8 +2381,36 @@
         apihzKey: document.getElementById('stk-apihz-key').value.trim() || undefined,
         customEndpointUrl: document.getElementById('stk-custom-url').value.trim(),
       });
-      document.getElementById('stk-search-msg').textContent = '✅ 已保存搜索源配置';
+      const msg = document.getElementById('stk-search-msg');
+      msg.style.color = 'var(--ok)';
+      msg.textContent = '✅ 已保存搜索源配置';
       await refreshState();
+    }
+    async function testStickerDiscovery() {
+      const msg = document.getElementById('stk-search-msg');
+      msg.style.color = 'var(--muted)';
+      msg.textContent = '正在测试搜索「开心」...';
+      const res = await api('/api/tools/discover-stickers', { query: '开心', source: 'online', limit: 3 });
+      msg.style.color = res.ok ? 'var(--ok)' : 'var(--warn)';
+      msg.textContent = res.ok ? `✅ 连通成功，搜到 ${res.items?.length || 0} 张表情！` : `⚠ ${res.detail || '测试未返回结果'}`;
+    }
+    function applyAsrPreset(kind) {
+      const urlEl = document.getElementById('asr-url');
+      const modEl = document.getElementById('asr-model');
+      const enEl = document.getElementById('asr-enabled');
+      if (kind === 'siliconflow') {
+        urlEl.value = 'https://api.siliconflow.cn/v1/audio/transcriptions';
+        modEl.value = 'FunAudioLLM/SenseVoiceSmall';
+      } else if (kind === 'openai') {
+        urlEl.value = 'https://api.openai.com/v1/audio/transcriptions';
+        modEl.value = 'whisper-1';
+      } else if (kind === 'local') {
+        urlEl.value = 'http://127.0.0.1:8000/v1/audio/transcriptions';
+        modEl.value = 'whisper-1';
+      }
+      if (enEl) enEl.checked = true;
+      const msg = document.getElementById('asr-save-msg');
+      if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = '已填好预设，填上 API Key 后点「保存 ASR 配置」即可'; }
     }
     async function addStickerPrompt() {
       const name = prompt('表情名称：'); if (!name) return;
