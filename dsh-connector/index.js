@@ -107,6 +107,60 @@ function extractAssistantStepFromEvent(ev) {
   return '';
 }
 
+// DSH 的 state.cursor 是已提交的最后一项，Session.seq 和 readEvents 的右端都是下一项。
+function followAssistantSteps(session, checkSession, afterSeq, requestId, sendStep) {
+  if (typeof session?.readEvents !== 'function') {
+    // 兼容只公开同步事件数组的旧宿主。
+    return async (waited) => {
+      checkSession();
+      const events = session?.events;
+      if (Array.isArray(events)) {
+        for (const ev of events) {
+          if (typeof ev?.seq === 'number' && ev.seq <= afterSeq) continue;
+          sendStep(ev);
+        }
+      }
+      return waited?.output;
+    };
+  }
+
+  let next = afterSeq + 1;
+  let turn;
+  let mine = false;
+  const replies = new Set();
+  return async (waited) => {
+    checkSession();
+    const end = Number.isSafeInteger(waited?.state?.cursor) ? waited.state.cursor + 1 : session.seq;
+    const events = end > next ? await session.readEvents(next, end) : [];
+    checkSession();
+    for (const ev of events) {
+      if (ev.seq !== next) throw new Error('DSH 会话事件不连续。');
+      next++;
+      if (!session.isOwnSeq(ev.seq)) continue;
+      const { type, data } = ev;
+      if (type === 'turn/start') {
+        turn = data.turn;
+        mine = false;
+      } else if (type === 'turn/end') {
+        turn = undefined;
+      } else if (type === 'user/message' && ev.surfaceOp === 'append' && data.source?.kind === 'user') {
+        // 同一会话还可能在处理别的请求。只接本次 prompt，混入其他用户输入时停止转发。
+        if (data.source.rpcId === requestId) mine = true;
+        else turn = undefined;
+      } else if (type === 'assistant/message' && mine && turn !== undefined && data.turn === turn) {
+        const msg = data.message;
+        if (ev.surfaceOp !== 'append' || data.interrupted || msg?.role !== 'assistant' || msg.source?.kind !== 'model') continue;
+        replies.add(ev.seq);
+        // 只有工具调用前的可见文字是过渡句，终稿留给 done。
+        if (Array.isArray(msg.content) && msg.content.some((part) => part.type === 'tool-call')) sendStep(ev);
+      }
+    }
+    const output = waited?.output;
+    if (!Array.isArray(output?.records)) return output;
+    return { ...output, records: output.records.filter((row) => replies.has((row.type === 'event' ? row.event : row).seq)) };
+  };
+}
+
 function extractRemainingAssistantText(output, sentSeqs, sentTexts) {
   if (!output) return '';
   const rawList = Array.isArray(output.records)
@@ -336,14 +390,16 @@ async function promptWithImageFallback(controller, sessionId, requestId, text, i
   const content = buildPromptContent(text, images);
   try {
     await controller.prompt({ sessionId, requestId, content }, signal);
+    return requestId;
   } catch (err) {
     if (content.length > 1) {
       // 若当前模型或宿主版本不接受 image block，自动回退纯文本（内含本地图片路径）
+      const fallbackId = `${requestId}_txt`;
       await controller.prompt(
-        { sessionId, requestId: `${requestId}_txt`, content: [{ type: 'text', text }] },
+        { sessionId, requestId: fallbackId, content: [{ type: 'text', text }] },
         signal,
       );
-      return;
+      return fallbackId;
     }
     throw err;
   }
@@ -682,46 +738,45 @@ export function apply(ctx, config = {}) {
         } catch {
           // 首次或冷会话允许从 -1 起读
         }
-        try {
-          const live = sessionsSvc?.get?.(sessionId);
-          if (Array.isArray(live?.events) && live.events.length > 0) {
-            const lastSeq = live.events[live.events.length - 1]?.seq;
-            if (typeof lastSeq === 'number' && lastSeq > afterSeq) afterSeq = lastSeq;
-          }
-        } catch {
-          // ignore
-        }
-
         const sentSeqs = new Set();
         const sentTexts = new Set();
-        const scanLiveSteps = () => {
-          try {
-            const live = sessionsSvc?.get?.(sessionId);
-            const evs = live?.events;
-            if (!Array.isArray(evs)) return;
-            for (const ev of evs) {
-              if (typeof ev?.seq === 'number' && ev.seq <= afterSeq) continue;
-              if (typeof ev?.seq === 'number' && sentSeqs.has(ev.seq)) continue;
-              const stepText = extractAssistantStepFromEvent(ev);
-              if (!stepText) continue;
-              if (typeof ev?.seq === 'number') sentSeqs.add(ev.seq);
-              if (sentTexts.has(stepText)) continue;
-              sentTexts.add(stepText);
-              writeSse({ type: 'step', seq: ev?.seq, text: stepText });
-            }
-          } catch {
-            // ignore live scan errors
-          }
+        const sendStep = (ev) => {
+          if (closed || res.writableEnded || sentSeqs.has(ev?.seq)) return;
+          const stepText = extractAssistantStepFromEvent(ev);
+          if (!stepText) return;
+          if (typeof ev?.seq === 'number') sentSeqs.add(ev.seq);
+          if (sentTexts.has(stepText)) return;
+          sentTexts.add(stepText);
+          writeSse({ type: 'step', seq: ev?.seq, text: stepText });
         };
 
-        const pollTimer = setInterval(scanLiveSteps, 350);
+        let pollTimer;
         const pingTimer = setInterval(() => {
           if (!closed && !res.writableEnded) res.write(': ping\n\n');
         }, 15_000);
 
         try {
+          const current = () => sessionsSvc?.get?.(sessionId);
+          const before = current();
+          if (Number.isSafeInteger(before?.seq)) afterSeq = Math.max(afterSeq, before.seq - 1);
+          else if (Array.isArray(before?.events) && Number.isSafeInteger(before.events.at(-1)?.seq)) {
+            afterSeq = Math.max(afterSeq, before.events.at(-1).seq);
+          }
           const requestId = `qq_${crypto.randomBytes(6).toString('hex')}`;
-          await promptWithImageFallback(controller, sessionId, requestId, text, body.images, ac.signal);
+          const accepted = await promptWithImageFallback(controller, sessionId, requestId, text, body.images, ac.signal);
+          const session = before ?? current();
+          const checkSession = () => {
+            if (current() !== session) throw new Error('DSH 会话已切换，停止转发。');
+          };
+          const scan = followAssistantSteps(session, checkSession, afterSeq, accepted, sendStep);
+          let reading;
+          pollTimer = setInterval(() => {
+            if (closed || reading) return;
+            // 读失败时保留游标重试。收尾等待正在读取的这一页，再核对到 wait 返回的位置。
+            reading = scan().catch(() => {}).finally(() => {
+              reading = undefined;
+            });
+          }, 350);
 
           let waited = await controller.wait(
             {
@@ -732,8 +787,10 @@ export function apply(ctx, config = {}) {
             },
             ac.signal,
           );
-          scanLiveSteps();
-          let remaining = extractRemainingAssistantText(waited?.output, sentSeqs, sentTexts);
+          clearInterval(pollTimer);
+          await reading;
+          let output = await scan(waited);
+          let remaining = extractRemainingAssistantText(output, sentSeqs, sentTexts);
 
           if (!remaining && sentSeqs.size === 0 && waited?.reason === 'idle') {
             await sleep(450);
@@ -746,12 +803,13 @@ export function apply(ctx, config = {}) {
               },
               ac.signal,
             );
-            scanLiveSteps();
-            remaining = extractRemainingAssistantText(waited?.output, sentSeqs, sentTexts);
+            output = await scan(waited);
+            remaining = extractRemainingAssistantText(output, sentSeqs, sentTexts);
           }
 
-          const liveEvents = sessionsSvc?.get?.(sessionId)?.events;
-          const mediaFiles = extractTurnGeneratedMedia(liveEvents, waited?.output, afterSeq);
+          checkSession();
+          const legacyEvents = typeof session?.readEvents === 'function' ? undefined : session?.events;
+          const mediaFiles = extractTurnGeneratedMedia(legacyEvents, output, afterSeq);
 
           writeSse({
             type: 'done',
@@ -793,7 +851,7 @@ export function apply(ctx, config = {}) {
   });
 
   server.listen(port, host, () => {
-    ctx.logger?.info?.(`[${name}] v0.2.5 listening on http://${host}:${port}`);
+    ctx.logger?.info?.(`[${name}] v0.2.6 listening on http://${host}:${port}`);
   });
 
   ctx.effect(() => () => {
