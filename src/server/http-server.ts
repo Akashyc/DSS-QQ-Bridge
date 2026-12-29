@@ -415,11 +415,19 @@ export function createBridgeHttpServer(engine: DSSQQBridgeEngine) {
         return sendJson(res, 200, { ok, state: engine.getSnapshot() });
       }
 
+      if (method === 'POST' && pathname === '/api/tasks/operate') {
+        const body = await readJsonBody<{ sessionId: string; taskId: string; action: 'stop'|'cancel'|'edit'|'resume'; text?: string }>(req);
+        if (!body.sessionId || !body.taskId || !['stop', 'cancel', 'edit', 'resume'].includes(body.action))
+          return sendJson(res, 400, { ok: false, detail: '请明确选择任务和操作' });
+        const result = await engine.operateTask(body.sessionId, body.taskId, body.action, body.text);
+        return sendJson(res, 200, result);
+      }
+
       // --- 任务停止投递 ---
       if (method === 'POST' && pathname === '/api/tasks/cancel') {
         const body = await readJsonBody<{ taskId: string }>(req);
         const task = engine.cancelTask(body.taskId);
-        return sendJson(res, 200, { ok: Boolean(task), task, state: engine.getSnapshot() });
+        return sendJson(res, 200, { ok: task?.deliveryStatus === 'cancelled', task, state: engine.getSnapshot() });
       }
 
       // --- Agent MCP 工具后端接口（发语音条 / 发图片 / 发视频 / 戳一戳 / 查开放会话） ---
@@ -430,67 +438,70 @@ export function createBridgeHttpServer(engine: DSSQQBridgeEngine) {
       if (method === 'POST' && pathname === '/api/tools/send-media') {
         const body = await readJsonBody<{
           sessionId: string;
+          deliveryId: string;
           kind: 'voice' | 'image' | 'video' | 'poke';
           filePath?: string;
           base64?: string;
+          selectedVersion?: string;
           isSticker?: boolean;
           targetUserId?: string;
         }>(req);
-        if (!body.sessionId || !body.kind) {
-          return sendJson(res, 400, { ok: false, detail: '缺少 sessionId 或 kind' });
+        if (!body.sessionId || !body.deliveryId || !body.kind || body.isSticker) {
+          return sendJson(res, 400, { ok: false, detail: '需要原会话、投递编号及媒体类型，表情包请使用专用工具' });
         }
         const resSend = await engine.sendToolMediaToSession(body);
         return sendJson(res, resSend.ok ? 200 : 400, resSend);
       }
 
       if (method === 'POST' && pathname === '/api/tools/send-text') {
-        const body = await readJsonBody<{ sessionId: string; text: string }>(req);
-        if (!body.sessionId || !body.text?.trim()) {
-          return sendJson(res, 400, { ok: false, detail: '缺少 sessionId 或 text' });
+        const body = await readJsonBody<{ sessionId: string; deliveryId: string; text: string }>(req);
+        if (!body.sessionId || !body.deliveryId || !body.text?.trim()) {
+          return sendJson(res, 400, { ok: false, detail: '缺少会话、投递编号或正文' });
         }
-        const resSend = await engine.sendToolTextToSession(body.sessionId, body.text);
+        const resSend = await engine.sendToolTextToSession(body.sessionId, body.text, body.deliveryId);
         return sendJson(res, resSend.ok ? 200 : 400, resSend);
       }
 
       if (method === 'POST' && pathname === '/api/tools/collect-sticker') {
         const body = await readJsonBody<{
-          sessionId?: string;
+          sessionId: string;
+          deliveryId: string;
           name: string;
           character?: string;
           emotion?: string;
           tags?: string[];
           imageUrlOrPath?: string;
         }>(req);
-        const resCol = await engine.collectSticker(body);
+        const resCol = await engine.collectToolSticker(body);
         return sendJson(res, resCol.ok ? 200 : 400, resCol);
       }
 
       if (method === 'POST' && pathname === '/api/tools/search-stickers') {
-        const body = await readJsonBody<{ query?: string; emotion?: string }>(req);
-        return sendJson(res, 200, { ok: true, stickers: engine.searchStickers(body.query, body.emotion) });
+        const body = await readJsonBody<{ query?: string; emotion?: string; sessionId?: string; deliveryId?: string }>(req);
+        return sendJson(res, 200, { ok: true, stickers: engine.searchToolStickers(body.query, body.emotion, body.sessionId, body.deliveryId) });
       }
 
       if (method === 'POST' && pathname === '/api/tools/discover-stickers') {
-        const body = await readJsonBody<{ query?: string; source?: 'qq-favorites' | 'local-folder' | 'custom'; limit?: number; accountId?: string }>(req);
-        const resDisc = await engine.discoverStickers(body);
+        const body = await readJsonBody<{ sessionId: string; deliveryId: string; query?: string; source?: 'qq-favorites' | 'local-folder' | 'custom'; limit?: number; accountId?: string }>(req);
+        const resDisc = await engine.discoverToolStickers(body);
         return sendJson(res, resDisc.ok ? 200 : 400, resDisc);
       }
 
       if (method === 'POST' && pathname === '/api/tools/send-sticker') {
-        const body = await readJsonBody<{ sessionId: string; stickerIdOrName: string }>(req);
-        if (!body.sessionId || !body.stickerIdOrName) {
+        const body = await readJsonBody<{ sessionId: string; deliveryId: string; stickerIdOrName: string }>(req);
+        if (!body.sessionId || !body.deliveryId || !body.stickerIdOrName) {
           return sendJson(res, 400, { ok: false, detail: '缺少 sessionId 或 stickerIdOrName' });
         }
-        const resSend = await engine.sendStickerToSession(body.sessionId, body.stickerIdOrName);
+        const resSend = await engine.sendStickerToSession(body.sessionId, body.stickerIdOrName, body.deliveryId);
         return sendJson(res, resSend.ok ? 200 : 400, resSend);
       }
 
       if (method === 'POST' && pathname === '/api/tools/react-emoji') {
-        const body = await readJsonBody<{ sessionId: string; messageId: string; emojiId: string }>(req);
-        if (!body.sessionId || !body.messageId || !body.emojiId) {
+        const body = await readJsonBody<{ sessionId: string; deliveryId: string; messageId: string; emojiId: string }>(req);
+        if (!body.sessionId || !body.deliveryId || !body.messageId || !body.emojiId) {
           return sendJson(res, 400, { ok: false, detail: '缺少 sessionId / messageId / emojiId' });
         }
-        const resReact = await engine.reactEmojiToMessage(body.sessionId, body.messageId, body.emojiId);
+        const resReact = await engine.reactEmojiToMessage(body.sessionId, body.messageId, body.emojiId, body.deliveryId);
         return sendJson(res, resReact.ok ? 200 : 400, resReact);
       }
 
@@ -564,7 +575,12 @@ export function createBridgeHttpServer(engine: DSSQQBridgeEngine) {
 
       if (method === 'POST' && pathname === '/api/session/simulate') {
         const body = await readJsonBody<Record<string, unknown>>(req);
-        const result = engine.simulateRule(body as never);
+        if (Array.isArray(body.steps)) {
+          const rounds = engine.simulateConversation(String(body.sessionId || ''), body.steps, body.compareBots === true);
+          return sendJson(res, 200, { ok: rounds.length > 0, rounds });
+        }
+        const role = body.senderRole ?? body.speakerRole;
+        const result = engine.simulateRule({ ...body, senderRole: role === 'member' ? 'friend' : role } as never);
         return sendJson(res, 200, { ok: true, result });
       }
 

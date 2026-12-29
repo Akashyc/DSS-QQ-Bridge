@@ -215,11 +215,11 @@ export class DshConnectorDriver implements HostDriver {
       this.activeTurnSession.set(turnId, hostSessionId);
 
       const lines: string[] = [];
-      const currentSessionId = `${input.channelType}:${input.channelId}`;
+      const currentSessionId = input.sessionKey;
       const emojiHint = formatEmojiPolicyHint(input.emojiPolicy);
       if (!this.faceHintSent.has(hostSessionId)) {
         this.faceHintSent.add(hostSessionId);
-        lines.push('[QQ桥提示] ① 表情使用须遵守下方当前会话的「表情策略」；② 自定义表情包完全由你自主经营，无需等用户提醒：看到对方发来有趣/贴合你人设的表情图片可直接调 qq_collect_sticker 收藏（自动去重），也可主动调 qq_discover_stickers 从机器人 QQ 收藏夹或本机表情包目录挑选入库；③ 发语音/图/视频/戳一戳/贴表情请调用对应 QQ MCP 工具并传入下方 sessionId；生成了本机 WAV 语音或成品图后请直接调 qq_send_voice / qq_send_image 发到 QQ，严禁把本机磁盘绝对路径贴进 QQ 群聊正文；④【重创作不占主会话】QQ 上要求的画图、重绘、改图、超分、做视频等耗时创作委托，严禁在当前 QQ 主会话里亲自调用 art_generate 或循环轮询等待出图！必须立刻派发给后台子代理（subagent）去执行，并交代子代理完工后直接调 qq_send_image / qq_send_video / qq_send_text 把成品发回对应 sessionId，主会话派完立刻简短告知用户并结束本轮，让群聊保持秒回。');
+        lines.push('[QQ桥提示] ① 表情使用须遵守下方当前会话的「表情策略」；② 自定义表情包完全由你自主经营，无需等用户提醒：看到对方发来有趣/贴合你人设的表情图片可直接调 qq_collect_sticker 收藏（自动去重），也可主动调 qq_discover_stickers 从机器人 QQ 收藏夹或本机表情包目录挑选入库；③ 发语音/图/视频/戳一戳/贴表情请调用对应 QQ MCP 工具并传入下方 sessionId；生成了本机 WAV 语音或成品图后请直接调 qq_send_voice / qq_send_image 发到 QQ，严禁把本机磁盘绝对路径贴进 QQ 群聊正文；④ 只在本轮有桥登记的任务编号和创作许可时派发后台创作。');
       }
       const policyCacheKey = `${hostSessionId}::${currentSessionId}`;
       if (emojiHint.fullRule && this.lastEmojiPolicySent.get(policyCacheKey) !== emojiHint.fullRule) {
@@ -252,6 +252,7 @@ export class DshConnectorDriver implements HostDriver {
       if (input.isNaturalChimeIn) {
         lines.push(formatNaturalAmbientPrompt(input.naturalMeta, currentSessionId));
       }
+      if (input.deliveryId) lines.push('本轮 QQ 发送工具参数 sessionId=' + input.sessionKey + ' deliveryId=' + input.deliveryId + '。仅本轮有效，勿发到聊天中。');
       if (input.creativeSubagentHint) {
         lines.push(input.creativeSubagentHint);
       }

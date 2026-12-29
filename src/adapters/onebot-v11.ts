@@ -51,6 +51,7 @@ export class OneBotV11Adapter implements QQAdapter {
   private ws: WebSocket | null = null;
   private readonly pendingEchoes = new Map<string, PendingEcho>();
   private readonly recentMessages = new Map<string, RecentGroupMessage>();
+  private readonly revoked = new Set<string>();
   private readonly userNameCache = new Map<string, string>();
   private readonly groupNameCache = new Map<string, string>();
   private incomingHandler: ((event: IncomingMessageEvent) => void) | null = null;
@@ -110,9 +111,15 @@ export class OneBotV11Adapter implements QQAdapter {
       ws.once('error', (err) => fail(`WebSocket 连接失败：${err.message}`));
 
       ws.on('close', () => {
+        if (this.ws !== ws) return;
         const wasConnected = Boolean(this.verifiedSelfId);
         this.ws = null;
         this.verifiedSelfId = null;
+        for (const p of this.pendingEchoes.values()) {
+          clearTimeout(p.timer);
+          p.reject(new Error('连接中断，未取得回执'));
+        }
+        this.pendingEchoes.clear();
         if (wasConnected && !this.manualDisconnect) {
           this.statusHandler?.(false, 'OneBot WebSocket 意外断开');
           this.scheduleReconnect();
@@ -129,7 +136,9 @@ export class OneBotV11Adapter implements QQAdapter {
             pending.resolve(parsed);
             return;
           }
-          void this.handleIncomingFrame(parsed);
+            if (this.verifiedSelfId && (parsed.self_id == null || String(parsed.self_id) === this.verifiedSelfId)) {
+              void this.handleIncomingFrame(parsed);
+            }
         } catch {
           // 忽略无法解析的异常帧
         }
@@ -149,6 +158,7 @@ export class OneBotV11Adapter implements QQAdapter {
             return fail(`账号核验不符：预期 ${this.options.expectedBotId}，实际登录 ${actualId}，已立即停止`);
           }
 
+          this.options.expectedBotId ||= actualId;
           this.verifiedSelfId = actualId;
           this.reconnectAttempts = 0;
           settled = true;
@@ -356,13 +366,14 @@ export class OneBotV11Adapter implements QQAdapter {
 
     try {
       const resp = await this.callAction(action, params);
-      if (resp.retcode === 0) {
-        const data = (resp.data ?? {}) as Record<string, unknown>;
-        return {
-          accepted: true,
-          status: 'accepted',
-          messageId: data.message_id ? String(data.message_id) : undefined,
-        };
+      if (resp.status === 'async' || resp.retcode === 1 || (resp.retcode == null && resp.status !== 'failed')) {
+        return { accepted: false, status: 'unknown', detail: '异步动作尚无最终回执' };
+      }
+      if (resp.retcode === 0 && resp.status !== 'failed') {
+        const id = (resp.data as { message_id?: unknown } | undefined)?.message_id;
+        const messageId = typeof id === 'number' || typeof id === 'string' ? String(id).trim() : '';
+        if (resp.status === 'ok' && messageId) return { accepted: true, status: 'accepted', messageId };
+        return { accepted: false, status: 'unknown', messageId: messageId || undefined, detail: '接入端未返回完整的消息编号和成功状态' };
       }
       return { accepted: false, status: 'failed', detail: `retcode=${String(resp.retcode)}` };
     } catch (err) {
@@ -372,6 +383,16 @@ export class OneBotV11Adapter implements QQAdapter {
         detail: `发送回执未知（绝不自动重发）：${err instanceof Error ? err.message : String(err)}`,
       };
     }
+  }
+
+  async verifyReceipt(type: 'group' | 'private', channelId: string, messageId: string): Promise<boolean> {
+    if (!this.isConnected() || !messageId) return false;
+    const r = await this.callAction('get_msg', { message_id: Number(messageId) || messageId });
+    const data = r.data as Record<string, unknown> | undefined;
+    const sender = data?.sender as Record<string, unknown> | undefined;
+    return r.status === 'ok' && r.retcode === 0 && data?.message_type === type &&
+      String(data.message_id) === messageId && String(sender?.user_id) === this.verifiedSelfId &&
+      String(type === 'group' ? data.group_id : data.target_id) === channelId;
   }
 
   private resolveMediaFile(localPath?: string, inlineBase64?: string): string | null {
@@ -414,6 +435,12 @@ export class OneBotV11Adapter implements QQAdapter {
       const isGroup = frame.notice_type === 'group_recall';
       const channelId = isGroup ? String(frame.group_id ?? '') : String(frame.user_id ?? '');
       if (msgId && channelId) {
+        if (isGroup) {
+          const key = JSON.stringify([channelId, msgId]);
+          this.recentMessages.delete(key);
+          this.revoked.add(key);
+          if (this.revoked.size > 1000) this.revoked.delete(this.revoked.values().next().value!);
+        }
         this.recallHandler?.(`${isGroup ? 'group' : 'private'}:${channelId}`, msgId);
       }
       return;
@@ -523,8 +550,10 @@ export class OneBotV11Adapter implements QQAdapter {
     const trimmed = text.trim();
 
     // 缓存近期同群消息（含纯图片/语音消息！方便后续引用纯图时完整解析原图）
+    const cacheKey = JSON.stringify([channelId, messageId]);
+    if (isGroup && this.revoked.has(cacheKey)) return;
     if (isGroup && (trimmed || mediaDescription)) {
-      this.recentMessages.set(messageId, {
+      this.recentMessages.set(cacheKey, {
         messageId,
         senderId,
         senderName,
@@ -544,8 +573,8 @@ export class OneBotV11Adapter implements QQAdapter {
     let quotedMessage: IncomingMessageEvent['quotedMessage'];
     let repliesToBot = false;
     let repliesToOtherUser = false;
-    if (replyId) {
-      const cached = this.recentMessages.get(replyId);
+    if (replyId && !(isGroup && this.revoked.has(JSON.stringify([channelId, replyId])))) {
+      const cached = isGroup ? this.recentMessages.get(JSON.stringify([channelId, replyId])) : undefined;
       if (cached && cached.channelId === channelId) {
         quotedMessage = cached;
         if (cached.senderId === this.verifiedSelfId) repliesToBot = true;
@@ -557,10 +586,12 @@ export class OneBotV11Adapter implements QQAdapter {
           const qSender = (d.sender ?? {}) as Record<string, unknown>;
           const qSenderId = String(qSender.user_id ?? d.user_id ?? '');
           const qGroupId = d.group_id !== undefined ? String(d.group_id) : '';
-          if (qSenderId === this.verifiedSelfId) repliesToBot = true;
-          else if (qSenderId && qSenderId !== senderId) repliesToOtherUser = true;
-          // 架构硬规则：OneBot get_msg 若未返回或无法证实同群，不冒认跨群引用
-          if (!isGroup || (qGroupId && qGroupId === channelId)) {
+          const sameChannel = isGroup ? d.message_type === 'group' && qGroupId === channelId :
+            d.message_type === 'private' && !qGroupId &&
+              (qSenderId === channelId || (qSenderId === this.verifiedSelfId && String(d.target_id) === channelId));
+          if (sameChannel && qSenderId && msgResp.retcode === 0 && String(d.message_id) === replyId) {
+            if (qSenderId === this.verifiedSelfId) repliesToBot = true;
+            else if (qSenderId && qSenderId !== senderId) repliesToOtherUser = true;
             let qLocalPath: string | undefined;
             let qMime: string | undefined;
             let qUrl: string | undefined;
@@ -621,7 +652,8 @@ export class OneBotV11Adapter implements QQAdapter {
       mediaLocalPath,
       mediaMimeType,
       isStickerHint,
-      quotedMessage,
+      quoteRequested: !!replyId,
+      quotedMessage: quotedMessage ? { ...quotedMessage, accountId: this.options.accountId, channelType: isGroup ? 'group' : 'private' } : undefined,
       timestamp: typeof frame.time === 'number' ? frame.time * 1000 : Date.now(),
     });
   }
@@ -656,7 +688,7 @@ export class OneBotV11Adapter implements QQAdapter {
       const ext = ct.includes('png') ? '.png' : ct.includes('webp') ? '.webp' : ct.includes('gif') ? '.gif' : '.jpg';
       if (!fs.existsSync(this.options.mediaCacheDir)) fs.mkdirSync(this.options.mediaCacheDir, { recursive: true });
       const safeId = messageId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
-      const outPath = path.join(this.options.mediaCacheDir, `qq_${safeId}_${Date.now()}${ext}`);
+      const outPath = path.join(this.options.mediaCacheDir, `qq_${safeId}_${crypto.randomUUID()}${ext}`);
       fs.writeFileSync(outPath, buf);
       return { localPath: outPath, mimeType: ct.startsWith('image/') ? ct : 'image/jpeg', sizeBytes: buf.length };
     } catch {

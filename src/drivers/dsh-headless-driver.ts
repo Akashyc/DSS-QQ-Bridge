@@ -299,8 +299,9 @@ export class DshHeadlessDriver implements HostDriver {
       : input.speakerDisplayName;
     parts.push(`${speakerLabel}：${merged}`);
     if (input.isNaturalChimeIn) {
-      parts.push(formatNaturalAmbientPrompt(input.naturalMeta, `${input.channelType}:${input.channelId}`));
+      parts.push(formatNaturalAmbientPrompt(input.naturalMeta, input.sessionKey));
     }
+    if (input.deliveryId) parts.push('本轮 QQ 发送工具参数 sessionId=' + input.sessionKey + ' deliveryId=' + input.deliveryId + '。仅本轮有效，勿发到聊天中。');
     if (input.creativeSubagentHint) {
       parts.push(input.creativeSubagentHint);
     }

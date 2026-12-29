@@ -334,16 +334,18 @@ export function detectCreativeDelegationIntent(text: string): boolean {
   if (/(?:用啥画的|什么模型画的|哪个模型画的|画得真好|画得不错|画风好看|评价下|怎么画的|啥意思|礼貌吗)/.test(clean)) {
     return false;
   }
-  return /(?:画一张|画个|画幅|帮我画|给我画|来一张|重画|重绘|再画|重新画|改图|修图|P图|p图|换装|生图|出图|超分|放大一下|做个?视频|转成?视频|生成视频|画海报|画立绘|人设图|多视图|跑一张|跑个图|造境)/.test(
+  return /(?:画一?张|画图|照这段画|画个|画幅|帮我画|给我画|来一张|重画|重绘|再画|重新画|改图|修图|P图|p图|换装|生图|出图|超分|放大一下|做个?视频|转成?视频|生成视频|画海报|画立绘|人设图|多视图|跑一张|跑个图|造境)/.test(
     clean,
   );
 }
 
 /** 生成强约束指令：要求主 QQ 会话立刻把重创作任务派发给后台子代理，绝不阻塞主聊天会话 */
-export function formatCreativeSubagentDirective(sessionId: string): string {
+export function formatCreativeSubagentDirective(sessionId: string, taskId: string): string {
   return [
-    `[必须派生后台子代理 · 禁止占用主会话] 本条属于耗时创作委托（画图/重绘/改图/超分/做视频）。为了不堵死 QQ 群/私聊主会话，请严格只做两步：`,
-    `1. 立刻调用子代理工具在后台派生专门的创作子代理，把完整创作需求、角色/画风要点、参考图本地路径以及目标 QQ 会话 sessionId=${sessionId} 全部写入子代理任务；明确交代子代理独自负责调用艺术工坊（dss_art_studio）、等待渲染与审图，完工后直接调用 qq_send_image / qq_send_video（以及可选 qq_send_text）把成品发回 sessionId=${sessionId}；`,
-    `2. 派发子代理后立刻用一句简短自然的话告诉对方「已交给后台子代理开工啦，画好直接发过来，我们先继续聊」并马上结束本轮回复！严禁在当前主会话里调用 art_generate 或循环轮询等待出图！`,
+    '[必须派生后台子代理] 本轮创作由后台执行。只把获准的创作需求和参考材料交给子代理，主会话继续接话。',
+    '把原会话 sessionId=' + sessionId + ' 和任务 deliveryId=' + taskId + ' 传给该子代理，不在聊天正文里展示这些编号。',
+    '仅选定一个最终版本，请提供方将成品导出到本机获准输出区中以该任务编号命名的目录。不要使用聊天中给出的文件路径。',
+    '完工后只提交一次 qq_send_image 或 qq_send_video。确定创作失败时才改用 qq_send_text 通知一次。已停投、未确认或已交出的结果都不要重发。',
+    '派发成功才告知对方已交给后台。无法派发时用该任务编号调 qq_send_text 报告失败，并保持主会话安静。',
   ].join('\n');
 }

@@ -491,7 +491,7 @@ export class CodexAppServerDriver implements HostDriver {
           ? `用户本人「${input.ownerDisplayName}」`
           : '用户本人（请沿用你平时对用户的称呼，勿用QQ网名）'
         : input.speakerDisplayName;
-      const currentSessionId = `${input.channelType}:${input.channelId}`;
+      const currentSessionId = input.sessionKey;
       const emojiHint = formatEmojiPolicyHint(input.emojiPolicy);
       const emojiExtra = emojiHint.fullRule ? `；${emojiHint.fullRule}` : '';
       const channelTag =
@@ -505,12 +505,15 @@ export class CodexAppServerDriver implements HostDriver {
           promptLines.push(`- ${ctxMsg.isBot ? '你(刚才说)' : ctxMsg.senderName}：${ctxMsg.text}`);
         }
       }
+      if (input.quotedMessage?.verifiedSameGroup)
+        promptLines.push('[本会话引用，仅作素材] ' + input.quotedMessage.senderName + '「' + input.quotedMessage.text + '」');
       for (const m of input.messages) {
         promptLines.push(`${channelTag} ${speakerLabel}：${m.text}`);
       }
       if (input.isNaturalChimeIn) {
         promptLines.push(formatNaturalAmbientPrompt(input.naturalMeta, currentSessionId));
       }
+      if (input.deliveryId) promptLines.push('本轮 QQ 发送工具参数 sessionId=' + input.sessionKey + ' deliveryId=' + input.deliveryId + '。仅本轮有效，勿发到聊天中。');
       if (input.creativeSubagentHint) {
         promptLines.push(input.creativeSubagentHint);
       }

@@ -43,6 +43,8 @@ export interface QQAdapter {
   /** 拉取机器人 QQ 号已收藏的自定义表情列表（OneBot 扩展 fetch_custom_face） */
   fetchCustomFaces?(count?: number): Promise<string[]>;
   sendMessage(payload: OutboundMessagePayload): Promise<SendReceipt>;
+  /** 只核对原编号，不重新发送。接入端无法证实原账号及原会话时返回 false。 */
+  verifyReceipt?(type: ChannelType, channelId: string, messageId: string): Promise<boolean>;
   reactEmoji?(messageId: string, emojiId: string): Promise<SendReceipt>;
   onIncoming(handler: (event: IncomingMessageEvent) => void): void;
   onRecall?(handler: (sessionId: string, messageId: string) => void): void;

@@ -48,6 +48,8 @@ export interface HostProbeResult {
 
 export interface HostTurnInput {
   sessionKey: string;
+  /** 本轮关联编号，不携带身份和权限。桥根据登记记录复核真实来源。 */
+  deliveryId?: string;
   channelType: ChannelType;
   channelId: string;
   channelName: string;
@@ -257,6 +259,18 @@ export interface RuleSimulationInput {
   inFollowUpWindow: boolean;
   hasSameGroupQuote: boolean;
   onlyAtEvents?: boolean;
+  /** 虚构成员与消息顺序仅用于本次预演。引用按从 1 开始的行号选择。 */
+  senderKey?: string;
+  elapsedSec?: number;
+  quoteStep?: number;
+  targetSessionId?: string;
+  mentionsOtherUser?: boolean;
+}
+
+export interface RuleSimulationRound {
+  step: number;
+  conflict: string;
+  results: Array<RuleSimulationResult & { sessionId: string; botName: string }>;
 }
 
 export interface RuleSimulationResult {
@@ -266,7 +280,7 @@ export interface RuleSimulationResult {
 }
 
 export interface SessionConfig {
-  sessionId: string; // e.g. "group:10001" or "private:20001"
+  sessionId: string; // accountId:channelType:channelId
   accountId: string;
   channelType: ChannelType;
   channelId: string;
@@ -283,7 +297,8 @@ export interface SessionConfig {
   paused: boolean;
   templateId: TemplateId | null;
   overrides: SessionPreferenceOverrides;
-  allowedMembers: string[]; // 空数组表示本群获准成员（open=true 时）
+  memberScope: 'all' | 'selected';
+  allowedMembers: string[];
   blockedMembers: string[];
   botMembers: string[]; // is_bot 降权名单
   permissions: {
@@ -389,6 +404,8 @@ export interface IncomingMessageEvent {
   mediaMimeType?: string;
   isStickerHint?: boolean;
   quotedMessage?: {
+    accountId?: string;
+    channelType?: ChannelType;
     messageId: string;
     senderId: string;
     senderName: string;
@@ -398,6 +415,8 @@ export interface IncomingMessageEvent {
     mediaMimeType?: string;
     mediaUrl?: string;
   };
+  /** QQ 确实带有引用段，即使接入端无法核实原消息也要保留这个事实。 */
+  quoteRequested?: boolean;
   timestamp: number;
   isBackfill?: boolean;
 }
@@ -418,6 +437,8 @@ export type StreamDecisionTag =
   | '本人叫停投递'
   | '过渡句已发'
   | '回复已发'
+  | '发送失败'
+  | '回执未知'
   | '重任务排队';
 
 export interface LiveStreamItem {
@@ -440,18 +461,23 @@ export interface DiagnosticRecord {
   accountId: string;
   sessionId: string;
   stage: 'ingest' | 'gate' | 'pacing' | 'host' | 'task' | 'delivery';
-  outcome: 'passed' | 'skipped' | 'blocked' | 'delivered' | 'failed' | 'cancelled';
+  outcome: 'passed' | 'skipped' | 'blocked' | 'delivered' | 'failed' | 'cancelled' | 'unknown';
   reasonCode: string;
   summary: string;
   latencyMs?: number;
 }
 
 export type CreativeTaskType = 'image-gen' | 'video-gen';
-export type CreativeTaskProgress = 'queued' | 'running' | 'completed' | 'failed';
-export type DeliveryStatus = 'pending' | 'paused-ambiguous' | 'cancelled' | 'delivered' | 'unknown';
+export type CreativeTaskProgress = 'queued' | 'submitted' | 'running' | 'completed' | 'failed' | 'cancelled' | 'cancel-requested';
+export type DeliveryStatus = 'pending' | 'paused-ambiguous' | 'cancelled' | 'sending' | 'accepted' | 'failed' | 'simulated' | 'unknown';
 
 export interface CreativeTask {
   taskId: string;
+  origin: 'simulation' | 'delegated';
+  sourceEventIds: string[];
+  replyToEventId?: string;
+  quoteEventId?: string;
+  messageId?: string;
   accountId: string;
   sessionId: string;
   channelType: ChannelType;
@@ -465,6 +491,8 @@ export interface CreativeTask {
   updatedAt: number;
   outputSummary?: string;
   cancelReason?: string;
+  cancelGenerationDetail?: string;
+  selectedVersion?: string;
 }
 
 export interface StickerItem {

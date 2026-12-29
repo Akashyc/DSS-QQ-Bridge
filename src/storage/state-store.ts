@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type {
   AccountConfig,
+  CreativeTask,
   HostSessionBinding,
   LocalDshProfileInfo,
   SessionConfig,
@@ -42,11 +43,19 @@ export interface LocalCredentialsMap {
 }
 
 export interface PersistedDedupeReceipts {
+  withdrawn?: Record<string, number>;
+  /** 只记投递关联信息，重启后不恢复原投递权或创作正文。 */
+  tasks?: Array<Omit<CreativeTask, 'prompt' | 'outputSummary'>>;
   /** key: accountId:eventId -> timestamp(ms)，保留 24 小时防止重启后重复处理 */
   seenEvents: Record<string, number>;
   /** 最近 24 小时投递回执记录（不存聊天正文） */
   receipts: Array<{
     sessionId: string;
+    accountId?: string;
+    botSelfId?: string;
+    adapterKind?: AccountConfig['adapterKind'];
+    attemptId?: string;
+    taskId?: string;
     messageId?: string;
     status: string;
     timestamp: number;
@@ -150,13 +159,16 @@ export class LocalStateStore {
       const receipts = Array.isArray(parsed.receipts)
         ? parsed.receipts.filter((r) => typeof r?.timestamp === 'number' && r.timestamp >= cutoff).slice(-500)
         : [];
-      return { seenEvents, receipts };
+      const tasks = Array.isArray(parsed.tasks)
+        ? parsed.tasks.filter(t => t?.origin === 'delegated' && t.updatedAt >= cutoff).slice(-500)
+        : [];
+      return { seenEvents, receipts, tasks, withdrawn: parsed.withdrawn };
     } catch {
       return empty;
     }
   }
 
-  saveDedupeReceipts(data: PersistedDedupeReceipts, ttlMs = 86_400_000): void {
+  saveDedupeReceipts(data: PersistedDedupeReceipts, ttlMs = 86_400_000): boolean {
     try {
       const dir = path.dirname(this.dedupeFilePath);
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -167,13 +179,16 @@ export class LocalStateStore {
       }
       const payload: PersistedDedupeReceipts = {
         seenEvents,
+        withdrawn: Object.fromEntries(Object.entries(data.withdrawn ?? {}).filter(([, until]) => until > Date.now())),
+        tasks: data.tasks?.filter(t => t.updatedAt >= cutoff).slice(-500),
         receipts: data.receipts.filter((r) => r.timestamp >= cutoff).slice(-500),
       };
       const tmp = `${this.dedupeFilePath}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(payload), 'utf8');
       fs.renameSync(tmp, this.dedupeFilePath);
+      return true;
     } catch {
-      // 忽略
+      return false;
     }
   }
 }

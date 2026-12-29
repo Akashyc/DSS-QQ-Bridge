@@ -824,6 +824,11 @@
                     </div>
                   </div>
                   <div class="row">
+                    <label class="muted">已授权的生图工作流 <input id="def-image-workflow" placeholder="名称或编号，留空禁用" /></label>
+                    <label class="muted">已授权的视频工作流 <input id="def-video-workflow" placeholder="名称或编号，留空禁用" /></label>
+                  </div>
+                  <div class="muted">仅登记宿主已获准的工作流，实际可用性由宿主确认。每个会话另行开启本人创作。更换工作流会停止旧作品投递。</div>
+                  <div class="row">
                     <button class="btn primary sm" onclick="saveAccountDefaults()">保存账号默认设置</button>
                     <span id="acc-defaults-msg" class="muted"></span>
                   </div>
@@ -1131,6 +1136,7 @@
 
           <!-- 实时消息流面板 -->
           <div id="mon-stream-pane" class="card col">
+            <div class="subpanel col" id="delivery-tasks" hidden></div>
             <div class="muted">仅在内存中保留最近 250 条真实 QQ 收发记录与桥的判定标签（不写磁盘，重启清空）。</div>
             <div class="stream-container" id="stream-list"></div>
           </div>
@@ -1152,6 +1158,7 @@
                 <select id="log-filter" onchange="renderLogs()" style="padding:4px 8px;font-size:12px;">
                   <option value="all">全部状态</option>
                   <option value="failed">仅异常 / 失败</option>
+                  <option value="unknown">仅回执未知</option>
                   <option value="blocked">仅拦截</option>
                   <option value="skipped">仅跳过</option>
                 </select>
@@ -1251,6 +1258,9 @@
           STATE.liveStream.push(msg.data);
           if (STATE.liveStream.length > 250) STATE.liveStream.shift();
           renderLiveStream(false);
+        } else if (msg.type === 'task' && STATE) {
+          STATE.tasks = [msg.data, ...(STATE.tasks || []).filter(t => t.taskId !== msg.data.taskId)];
+          renderTasks();
         } else if (msg.type === 'diagnostic' && STATE) {
           STATE.diagnostics.unshift(msg.data);
           if (STATE.diagnostics.length > 80) STATE.diagnostics.pop();
@@ -1480,6 +1490,10 @@
       document.getElementById('bind-code-display').innerHTML = activeCode ? `<span class="code-box">${activeCode.code}</span>` : '';
 
       // 填充账号级默认设置表单
+      for (const [id, key] of [['def-image-workflow', 'approvedImageWorkflow'], ['def-video-workflow', 'approvedVideoWorkflow']]) {
+        const field = document.getElementById(id);
+        if (field && document.activeElement !== field) field.value = acc.capabilities?.[key] || '';
+      }
       const gd = acc.defaults?.group;
       const pd = acc.defaults?.private;
       if (gd) {
@@ -1850,10 +1864,31 @@
               controlHtml: `<input type="number" min="0" max="600" value="${r.stickerCooldownSec.effectiveValue}" style="width:78px;" onchange="setOverride('${s.sessionId}','stickerCooldownSec',Math.max(0, Number(this.value)||0))" /><span class="muted">秒</span>`,
             })}
             ${renderSettingRow({
-              title: '画图/视频等创作派给后台子代理（不占主会话）',
-              desc: '开启后，QQ 上要求画图、重绘、改图、超分、做视频时，强制主会话派给后台子代理执行并立刻释放主会话，子代理完工后通过 qq_send_image / qq_send_text 直接发回 QQ，群聊不卡死。',
+              title: '本人请求生图',
+              desc: '仅本人能发起，完成后投递到本会话。群内作品全群可见。在账号默认设置登记已授权工作流。',
+              field: r.imageGenEnabled,
+              controlHtml: selectBool(s.sessionId, 'imageGenEnabled', r.imageGenEnabled.value),
+            })}
+            ${renderSettingRow({
+              title: '本人请求视频',
+              desc: '仅本人能发起，须有已授权的视频工作流且接入端支持发视频。',
+              field: r.videoGenEnabled,
+              controlHtml: selectBool(s.sessionId, 'videoGenEnabled', r.videoGenEnabled.value),
+            })}
+            ${renderSettingRow({
+              title: '将创作交给后台子代理',
+              desc: '宿主支持后台派发时，桥先登记任务再交给原会话。可在实时流停止投递，已生成的作品留在本机。',
               field: r.offloadCreativeToSubagent,
               controlHtml: selectBool(s.sessionId, 'offloadCreativeToSubagent', r.offloadCreativeToSubagent.effectiveValue),
+            })}
+            ${renderSettingRow({
+              title: '语音回复',
+              desc: '只按本会话的语音使用权限发送语音条。',
+              field: r.voiceReply,
+              controlHtml: `<select onchange="setOverride('${s.sessionId}','voiceReply',this.value)">
+                ${[['off','关闭'],['explicit','明确要求时'],['short-auto','明确要求或适合的短句']].map(([k, label]) =>
+                  `<option value="${k}" ${r.voiceReply.value === k ? 'selected' : ''}>${label}</option>`).join('')}
+              </select>`,
             })}
             ${renderSettingRow({
               title: '发语音时是否附带文字',
@@ -1916,13 +1951,17 @@
         box.innerHTML = `
           <div class="col" style="gap:14px;">
             <div class="subpanel col">
-              <strong style="font-size:13.5px;">允许发言白名单（留空 = 本群所有成员）</strong>
-              <div class="muted">填入 QQ 号后，本群仅本人及名单内成员可触发接话；留空则全群开放。</div>
+              <strong style="font-size:13.5px;">允许接话的群成员</strong>
+              <select onchange="setMemberScope('${s.sessionId}', this)">
+                <option value="all" ${s.memberScope === 'all' ? 'selected' : ''}>全群成员</option>
+                <option value="selected" ${s.memberScope === 'selected' ? 'selected' : ''}>仅选定成员</option>
+              </select>
+              <div class="muted">${s.memberScope === 'selected' ? '名单为空时暂停所有普通接话。名单非空时仅本人及名单内成员可以接话。' : '全群可接话，屏蔽名单仍然生效。添加成员将切换为仅选定。'}</div>
               <div class="row">
                 <input type="text" id="allow-member-in" placeholder="输入允许的 QQ 号" style="width:200px;" />
                 <button class="btn sm" onclick="addListMember('${s.sessionId}','allowedMembers','allow-member-in')">+ 添加</button>
               </div>
-              <div class="chip-wrap">${(s.allowedMembers || []).map(id => `<span class="badge ok">${escapeHtml(id)} <a style="cursor:pointer;margin-left:3px;" onclick="removeListMember('${s.sessionId}','allowedMembers','${id}')">×</a></span>`).join('') || '<span class="muted">未限制（全群成员可聊）</span>'}</div>
+              <div class="chip-wrap">${(s.allowedMembers || []).map(id => `<span class="badge ok">${escapeHtml(id)} <a style="cursor:pointer;margin-left:3px;" onclick="removeListMember('${s.sessionId}','allowedMembers','${id}')">×</a></span>`).join('') || '<span class="muted">名单为空</span>'}</div>
             </div>
 
             <div class="grid-2">
@@ -1953,12 +1992,22 @@
           <div class="subpanel col">
             <div class="muted">试算当前规则对一句模拟消息的判定结果（纯本地推演，不调用宿主，绝不发往 QQ）。</div>
             <div class="row">
-              <select id="sim-role"><option value="member">群友发言</option><option value="owner">本人发言</option><option value="bot">其他机器人</option></select>
+              <select id="sim-role"><option value="friend">群友发言</option><option value="blocked">屏蔽成员</option><option value="owner">本人发言</option><option value="bot">其他机器人</option></select>
               <label class="muted row-nowrap"><input type="checkbox" id="sim-at" checked> @机器人</label>
               <label class="muted row-nowrap"><input type="checkbox" id="sim-followup"> 跟聊窗口内</label>
               <label class="muted row-nowrap"><input type="checkbox" id="sim-quote"> 附同群引用</label>
               <input type="text" id="sim-text" value="今天晚上去看星星吗" style="flex:1;min-width:180px;" />
-              <button class="btn primary sm" onclick="runRuleSimulation('${s.sessionId}')">立即试算</button>
+              <button class="btn primary sm" onclick="runRuleSimulation('${s.sessionId}',true)">单轮试算</button>
+            </div>
+            <div class="row">
+              <label>虚构成员 <input id="sim-sender" value="甲" style="width:65px"></label>
+              <label>间隔秒数 <input type="number" id="sim-elapsed" value="10" min="0" max="86400" style="width:76px"></label>
+              <label>引用第几轮 <input type="number" min="1" max="40" id="sim-ref" style="width:60px"></label>
+              <label><input type="checkbox" id="sim-multi" checked> 同群机器人对照</label>
+              <label><input type="checkbox" id="sim-only-at"> 模拟仅收 @</label>
+              <button class="btn sm" onclick="runRuleSimulation('${s.sessionId}',false)">追加一轮</button>
+              <button class="btn sm" onclick="resetRehearsal()">清空预演</button>
+              <div class="muted">只使用虚构消息。可用 #话题# 区分内容，勾选 @ 只点名当前机器人。最多 40 轮。</div>
             </div>
             <div class="grid-2" id="sim-result-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));"></div>
           </div>
@@ -2183,19 +2232,59 @@
       if (!sel) return;
       const cur = sel.value;
       sel.innerHTML = '<option value="">全部会话</option>' + STATE.sessions.map(s =>
-        `<option value="${escapeHtml(s.sessionId)}">${escapeHtml(s.remark || s.name)}</option>`
+        `<option value="${escapeHtml(s.sessionId)}">${escapeHtml(STATE.accounts.find(a => a.accountId === s.accountId)?.remark || s.accountId)} · ${escapeHtml(s.remark || s.name)}</option>`
       ).join('');
       sel.value = cur;
     }
 
     function tagBadgeClass(tag) {
+      if (tag === '发送失败') return 'danger';
+      if (tag === '回执未知') return 'warn';
       if (tag === '已接话' || tag === '回复已发' || tag === '过渡句已发' || tag === '本人绑定核验') return 'ok';
       if (tag === '等待连发' || tag === '机器人降权' || tag === '群放行申请') return 'warn';
       if (tag === '已急停拦截' || tag === '限频拦截' || tag === '本人叫停投递') return 'danger';
       return '';
     }
 
+    function renderTasks() {
+      const panel = document.getElementById('delivery-tasks');
+      const flt = document.getElementById('stream-sess-filter')?.value || '';
+      const tasks = (STATE.tasks || []).filter(t => !flt || t.sessionId === flt);
+      const labels = { pending: '等待作品', 'paused-ambiguous': '已暂停，待确认', sending: '已交出，等待回执', accepted: '接口已接受',
+        failed: '发送失败', unknown: '回执未知，不重发', cancelled: '已停止投递', simulated: '模拟已完成' };
+      panel.hidden = !tasks.length;
+      panel.style.display = tasks.length ? '' : 'none';
+      const waiting = t => ['pending', 'paused-ambiguous'].includes(t.deliveryStatus);
+      const visible = [...tasks.filter(waiting), ...tasks.filter(t => !waiting(t)).slice(0, 12)];
+      const progress = { queued: '尚未派发', submitted: '已交宿主', running: '生成中', completed: '完成', failed: '未生成',
+        cancelled: '已取消', 'cancel-requested': '已请求中断，待核实' };
+      const actionButton = (t, action, name) => '<button class="btn sm" data-task="' +
+        escapeHtml(t.taskId) + '" data-action="' + action + '">' + name + '</button>';
+      panel.innerHTML = '<strong>作品投递</strong>' + visible.map(t => `
+        <div class="row">
+          <span>${t.origin === 'simulation' ? '模拟 · ' : ''}${t.type === 'image-gen' ? '图片' : '视频'} · ${escapeHtml(t.sessionId)} · ${escapeHtml(t.taskId.slice(-8))}</span>
+          <span class="muted">${escapeHtml(progress[t.progress] || t.progress)} · ${escapeHtml(labels[t.deliveryStatus] || t.deliveryStatus)}
+            ${escapeHtml(t.cancelGenerationDetail || t.cancelReason || t.messageId || '')}</span>
+          ${waiting(t) && t.progress === 'queued' ? actionButton(t, 'edit', '修改请求') : ''}
+          ${t.deliveryStatus === 'paused-ambiguous' ? actionButton(t, 'resume', '继续所选') : ''}
+          ${waiting(t) ? actionButton(t, 'stop', t.progress === 'queued' ? '移出队列' : '只停投') : ''}
+          ${(waiting(t) || t.deliveryStatus === 'cancelled') && ['running','submitted'].includes(t.progress) ? actionButton(t, 'cancel', '取消生成并停投') : ''}
+        </div>`).join('');
+      panel.querySelectorAll('[data-task]').forEach(btn => btn.onclick = async () => {
+        btn.disabled = true;
+        const action = btn.dataset.action;
+        const task = tasks.find(t => t.taskId === btn.dataset.task);
+        try {
+          const text = action === 'edit' ? prompt('输入完整的新创作请求，作品类型与目标保持不变') : undefined;
+          if (action === 'edit' && !text) return;
+          const res = await api('/api/tasks/operate', { taskId: task.taskId, sessionId: task.sessionId, action, text });
+          if (!res.ok || action === 'cancel') alert(res.detail);
+        } finally { btn.disabled = false; await refreshState(); }
+      });
+    }
+
     function renderLiveStream(forceScroll) {
+      renderTasks();
       const box = document.getElementById('stream-list');
       if (!box) return;
       const flt = document.getElementById('stream-sess-filter')?.value || '';
@@ -2539,8 +2628,15 @@
     }
     async function saveAccountDefaults() {
       const acc = getSelectedAccount(); if (!acc) return;
+      const capabilities = {
+        approvedImageWorkflow: document.getElementById('def-image-workflow').value.trim() || null,
+        approvedVideoWorkflow: document.getElementById('def-video-workflow').value.trim() || null,
+      };
+      const changed = Object.keys(capabilities).some(k => capabilities[k] !== acc.capabilities[k]);
+      if (changed && !confirm('确认更改此账号获准的工作流？此账号所有会话将重新核验权限，旧的待发作品会停止投递。')) return;
       await api('/api/accounts/update', {
         accountId: acc.accountId,
+        ...(changed ? { capabilities } : {}),
         groupDefaults: {
           participationMode: document.getElementById('def-grp-mode').value,
           reactionOnMention: document.getElementById('def-grp-react').value === 'true',
@@ -2559,29 +2655,55 @@
       document.getElementById('acc-defaults-msg').textContent = '✅ 已保存账号默认设置';
       await refreshState();
     }
+    async function setMemberScope(sessionId, select) {
+      if (select.value === 'all' && !confirm('此群将允许所有未屏蔽的成员接话。确认扩大范围吗？')) {
+        select.value = 'selected';
+        return;
+      }
+      await api('/api/session/update', { sessionId, memberScope: select.value });
+      await refreshState();
+    }
     async function addListMember(sessionId, listKey, inputId) {
       const val = document.getElementById(inputId).value.trim(); if (!val) return;
-      await api('/api/session/update', { sessionId, [listKey]: [...(getSelectedSession()[listKey] || []), val] }); await refreshState();
+      await api('/api/session/update', { sessionId, [listKey]: [...(getSelectedSession()[listKey] || []), val],
+        ...(listKey === 'allowedMembers' ? { memberScope: 'selected' } : {}) }); await refreshState();
     }
     async function removeListMember(sessionId, listKey, val) {
-      await api('/api/session/update', { sessionId, [listKey]: (getSelectedSession()[listKey] || []).filter(x => x !== val) }); await refreshState();
+      await api('/api/session/update', { sessionId, [listKey]: (getSelectedSession()[listKey] || []).filter(x => x !== val),
+        ...(listKey === 'allowedMembers' ? { memberScope: getSelectedSession().memberScope } : {}) }); await refreshState();
     }
-    async function runRuleSimulation(sessionId) {
-      const res = await api('/api/session/simulate', {
-        sessionId,
-        speakerRole: document.getElementById('sim-role').value,
-        mentionsBot: document.getElementById('sim-at').checked,
-        inFollowUpWindow: document.getElementById('sim-followup').checked,
-        hasSameGroupQuote: document.getElementById('sim-quote').checked,
-        text: document.getElementById('sim-text').value,
-      });
-      if (!res.ok) return;
-      const r = res.result;
-      document.getElementById('sim-result-grid').innerHTML = `
-        <div class="subpanel"><div class="muted">1. 桥能否放行</div><div style="margin-top:6px;"><span class="badge ${r.bridgeDecision.allowed ? 'ok' : 'danger'}">${escapeHtml(r.bridgeDecision.tag)}</span><div class="muted" style="margin-top:4px;">${escapeHtml(r.bridgeDecision.reason)}</div></div></div>
-        <div class="subpanel"><div class="muted">2. 送给宿主什么</div><div style="margin-top:6px;font-size:12.5px;">${escapeHtml(r.hostPayloadPreview)}</div></div>
-        <div class="subpanel"><div class="muted">3. 投递与任务</div><div style="margin-top:6px;font-size:12.5px;">${escapeHtml(r.taskAndDeliveryPreview)}</div></div>
-      `;
+    let rehearsal = { sessionId: '', steps: [] };
+    function resetRehearsal() {
+      rehearsal = { sessionId: '', steps: [] };
+      document.getElementById('sim-result-grid').replaceChildren();
+    }
+    async function runRuleSimulation(sessionId, reset) {
+      const field = id => document.getElementById('sim-' + id);
+      if (reset || rehearsal.sessionId !== sessionId) rehearsal = { sessionId, steps: [] };
+      if (rehearsal.steps.length >= 40) return alert('已达 40 轮，请清空后再试。');
+      const item = {
+        senderRole: field('role').value, senderKey: field('sender').value,
+        text: field('text').value, mentionsBot: field('at').checked,
+        targetSessionId: field('at').checked ? sessionId : undefined, repliesToBot: false,
+        inFollowUpWindow: field('followup').checked, hasSameGroupQuote: field('quote').checked,
+        quoteStep: Number(field('ref').value) || undefined, elapsedSec: Number(field('elapsed').value),
+        onlyAtEvents: field('only-at').checked || undefined,
+      };
+      rehearsal.steps.push(item);
+      const res = await api('/api/session/simulate', { ...rehearsal, compareBots: field('multi').checked });
+      if (getSelectedSession()?.sessionId !== sessionId || rehearsal.sessionId !== sessionId) return;
+      if (!res.ok) { rehearsal.steps.pop(); return alert('请检查消息和当前会话后重试。'); }
+      const grid = field('result-grid');
+      grid.innerHTML = res.rounds.map(round => {
+        const from = rehearsal.steps[round.step - 1];
+        return '<strong style="grid-column:1/-1">第 ' + round.step + ' 轮 · ' + escapeHtml(from.senderKey) +
+          ' · ' + escapeHtml(from.text) + ' ' + escapeHtml(round.conflict) + '</strong>' +
+          round.results.map(r => '<div class="subpanel">' + escapeHtml(r.botName) + ' · ' + escapeHtml(r.bridgeDecision.tag) +
+            '<div class="muted">' + escapeHtml(r.bridgeDecision.reason) + '</div></div>' +
+            '<div class="subpanel">' + escapeHtml(r.hostPayloadPreview) + '</div>' +
+            '<div class="subpanel">' + escapeHtml(r.taskAndDeliveryPreview) + '<div class="muted">' +
+            escapeHtml(r.sessionId) + '</div></div>').join('');
+      }).join('');
     }
 
     let MCP_CONFIG_DATA = null;

@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import WebSocket from 'ws';
@@ -34,6 +33,7 @@ export class OfficialQQAdapter implements QQAdapter {
   private tokenExpiresAt = 0;
   private lastSeq: number | null = null;
   private botUserId: string | null = null;
+  private verifiedBotId?: string;
   private manualDisconnect = false;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private reconnectAttempts = 0;
@@ -160,7 +160,9 @@ export class OfficialQQAdapter implements QQAdapter {
               }, interval);
             } else if (payload.op === 0 && payload.t === 'READY') {
               const user = (payload.d?.user ?? {}) as Record<string, unknown>;
-              this.botUserId = String(user.id ?? this.options.appId);
+              const botId = String(user.id ?? this.options.appId);
+              if (this.verifiedBotId && botId !== this.verifiedBotId) return fail('重新连接的机器人身份不一致');
+              this.botUserId = this.verifiedBotId = botId;
               const username = String(user.username ?? '官方 QQ 机器人');
               if (!settled) {
                 settled = true;
@@ -258,6 +260,7 @@ export class OfficialQQAdapter implements QQAdapter {
   }
 
   async sendMessage(payload: OutboundMessagePayload): Promise<SendReceipt> {
+    if (!payload.replyToEventId) return { accepted: false, status: 'failed', detail: '缺少原消息编号，不改成主动发送' };
     try {
       const token = await this.ensureAccessToken();
       const endpoint =
@@ -286,6 +289,7 @@ export class OfficialQQAdapter implements QQAdapter {
         body.msg_id = payload.replyToEventId;
       }
 
+      if (mediaFileType && !mediaB64) return { accepted: false, status: 'failed', detail: '无法读取富媒体文件' };
       if (mediaFileType && mediaB64) {
         const up = await this.uploadRichMedia(token, payload.channelType, payload.channelId, mediaFileType, mediaB64);
         if (!up.ok || !up.fileInfo) {
@@ -312,6 +316,7 @@ export class OfficialQQAdapter implements QQAdapter {
         return { accepted: false, status: 'failed', detail: `HTTP ${res.status}: ${errText.slice(0, 120)}` };
       }
       const data = (await res.json()) as { id?: string };
+      if (!data.id?.trim()) return { accepted: false, status: 'unknown', detail: '官方接口未返回消息编号' };
       return { accepted: true, status: 'accepted', messageId: data.id };
     } catch (err) {
       return {
@@ -355,7 +360,8 @@ export class OfficialQQAdapter implements QQAdapter {
     const channelId = isGroup ? String(d.group_openid ?? '') : senderId;
     if (!senderId || !channelId) return;
 
-    const eventId = String(d.id ?? crypto.randomUUID());
+    const eventId = String(d.id ?? '').trim();
+    if (!eventId) return;
     let mediaType: 'image' | 'voice' | undefined;
     let mediaDescription: string | undefined;
     let mediaUrl: string | undefined;

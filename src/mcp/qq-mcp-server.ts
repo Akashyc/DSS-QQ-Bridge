@@ -4,7 +4,7 @@
  * 以 Agent 为中心调度：
  * - Agent 自己调用语音室（dss_tts）或艺术工坊（dss_art_studio）生成本地音频/图片/视频文件
  * - 再由 Agent 主动调用本 MCP 提供的 qq_send_voice / qq_send_image / qq_send_video / qq_send_poke
- *   将结果投递到指定的已开放 QQ 会话。
+ *   携带当轮或该任务的关联编号，由桥核实后投递至原会话。
  *
  * 宿主 MCP 配置示例（DSH / Codex 通用）：
  *   command: "node"
@@ -20,10 +20,12 @@ interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
+const selectedVersion = { type: 'string', description: '可选，已选成品的 SHA-256。提供后只投递该版本' };
+const deliveryId = { type: 'string', description: '本轮桥登记的回合编号，后台交付传原任务编号。请勿使用其他回合的编号' };
 const TOOLS = [
   {
     name: 'qq_list_open_sessions',
-    description: '查看当前 DSS-QQ-Bridge 中已开放收发的 QQ 会话列表及其 sessionId（如 private:100000001、group:200000001）。',
+    description: '查看当前 DSS-QQ-Bridge 中已开放收发的 QQ 会话列表及其 sessionId。仅用于核对，列表不授予发送权限。',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -32,27 +34,30 @@ const TOOLS = [
   },
   {
     name: 'qq_send_voice',
-    description: '将本机已生成的音频文件（如语音室 dss_tts 生成的 WAV/MP3/OGG/SILK）作为真正的 QQ 语音条发送到指定已开放会话。',
+    description: '将本机已生成的音频文件（如语音室 dss_tts 生成的 WAV/MP3/OGG）作为真正的 QQ 语音条发送到指定已开放会话。',
     inputSchema: {
       type: 'object',
       properties: {
-        sessionId: { type: 'string', description: '目标 QQ 会话 ID，例如 private:100000001 或 group:200000001' },
-        filePath: { type: 'string', description: '本机音频文件绝对路径（如 C:/Workspace/.../DSS-xxx.wav）' },
+        deliveryId,
+        sessionId: { type: 'string', description: '本轮桥提供的带账号会话编号' },
+        selectedVersion,
+        filePath: { type: 'string', description: '当前 deliveryId 专属输出目录中的语音成品文件名或绝对路径' },
       },
-      required: ['sessionId', 'filePath'],
+      required: ['deliveryId', 'sessionId', 'filePath'],
       additionalProperties: false,
     },
   },
   {
     name: 'qq_send_text',
-    description: '向指定已开放 QQ 会话发送一条文字消息（特别适合后台创作子代理在完成画图/视频后，搭配 qq_send_image / qq_send_video 主动汇报成品，无需阻塞主聊天会话）。',
+    description: '向原会话提交文字回复。后台创作只可在确定失败时用任务编号通知一次，不能在交付作品后追加。',
     inputSchema: {
       type: 'object',
       properties: {
-        sessionId: { type: 'string', description: '目标 QQ 会话 ID，例如 private:100000001 或 group:200000001' },
+        deliveryId,
+        sessionId: { type: 'string', description: '本轮桥提供的带账号会话编号' },
         text: { type: 'string', description: '要发送到 QQ 的自然口语文字内容（禁止包含本机磁盘绝对路径）' },
       },
-      required: ['sessionId', 'text'],
+      required: ['deliveryId', 'sessionId', 'text'],
       additionalProperties: false,
     },
   },
@@ -62,10 +67,12 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        deliveryId,
         sessionId: { type: 'string', description: '目标 QQ 会话 ID' },
-        filePath: { type: 'string', description: '本机图片文件绝对路径' },
+        selectedVersion,
+        filePath: { type: 'string', description: '此 deliveryId 专属输出目录中唯一选定图片的文件名或绝对路径' },
       },
-      required: ['sessionId', 'filePath'],
+      required: ['deliveryId', 'sessionId', 'filePath'],
       additionalProperties: false,
     },
   },
@@ -75,10 +82,12 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        deliveryId,
         sessionId: { type: 'string', description: '目标 QQ 会话 ID' },
-        filePath: { type: 'string', description: '本机视频文件绝对路径' },
+        selectedVersion,
+        filePath: { type: 'string', description: '此 deliveryId 专属输出目录中唯一选定视频的文件名或绝对路径' },
       },
-      required: ['sessionId', 'filePath'],
+      required: ['deliveryId', 'sessionId', 'filePath'],
       additionalProperties: false,
     },
   },
@@ -88,40 +97,45 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        deliveryId,
         sessionId: { type: 'string', description: '目标 QQ 会话 ID' },
         userId: { type: 'string', description: '要戳的目标 QQ 号（私聊可省略，默认对方）' },
       },
-      required: ['sessionId'],
+      required: ['deliveryId', 'sessionId'],
       additionalProperties: false,
     },
   },
   {
     name: 'qq_collect_sticker',
-    description: '自主收藏自定义 QQ 表情包到本地个人表情库（自动按内容去重并保存真实图片/动图）。不需要等用户提醒：聊天中看到有趣、可爱或贴合自己性格的表情包、搜到的新表情、或自己用艺术工坊画的专属表情，均可主动调用收藏。不传 imageUrlOrPath 时自动收藏当前 sessionId 刚收到的自定义表情。',
+    description: '收藏本轮收到的表情，或传入 qq_discover_stickers 返回的本轮素材编号。只可用于原会话。',
     inputSchema: {
       type: 'object',
       properties: {
-        sessionId: { type: 'string', description: '来源 QQ 会话 ID（留空时需提供 imageUrlOrPath）' },
+        deliveryId,
+        sessionId: { type: 'string', description: '原会话编号' },
         name: { type: 'string', description: '给这个自定义表情起的名字，例如「抱礼盒跑路」「委屈猫猫」' },
         emotion: { type: 'string', description: '情绪标签，例如 开心 / 委屈 / 搞怪 / 安慰 / 摆烂' },
         character: { type: 'string', description: '可选：画面中的角色名' },
         tags: { type: 'array', items: { type: 'string' }, description: '可选：补充检索标签列表' },
-        imageUrlOrPath: { type: 'string', description: '可选：图片 URL（如 qq_discover_stickers 返回）或本机图片绝对路径；省略则自动取本会话刚收到的图' },
+        imageUrlOrPath: { type: 'string', description: '本轮已发现的素材编号，留空取本次来图' },
       },
-      required: ['name'],
+      required: ['sessionId', 'deliveryId', 'name'],
       additionalProperties: false,
     },
   },
   {
     name: 'qq_discover_stickers',
-    description: '主动发现/挑选新的 QQ 表情包入库（零第三方小站依赖）：source="qq-favorites" 拉取机器人 QQ 收藏夹里的自定义表情；source="local-folder" 按文件名关键词扫描用户配置的本机表情包目录；source="custom" 检索用户自建的表情包 JSON 接口。拿到喜欢的路径或 URL 后可调 qq_collect_sticker 收藏。',
+    description: '从本账号收藏夹、已配置的本地表情目录或自建检索接口挑选表情。返回本轮可收藏的素材编号。',
     inputSchema: {
       type: 'object',
       properties: {
+        deliveryId,
+        sessionId: { type: 'string', description: '本轮会话编号' },
         query: { type: 'string', description: '可选：按文件名/标签筛选关键词（如「摆烂」「开心」「猫猫」）' },
         source: { type: 'string', enum: ['qq-favorites', 'local-folder', 'custom'], description: 'qq-favorites=机器人QQ收藏夹，local-folder=本机表情包文件夹，custom=自建JSON接口' },
         limit: { type: 'number', description: '最多返回多少张（默认 12，上限 24）' },
       },
+      required: ['sessionId', 'deliveryId'],
       additionalProperties: false,
     },
   },
@@ -131,6 +145,8 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        deliveryId,
+        sessionId: { type: 'string', description: '带上本轮编号及会话可查该会话的表情' },
         query: { type: 'string', description: '可选：关键词（匹配名称、角色或标签）' },
         emotion: { type: 'string', description: '可选：按情绪筛选' },
       },
@@ -143,10 +159,11 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        deliveryId,
         sessionId: { type: 'string', description: '目标 QQ 会话 ID' },
         stickerIdOrName: { type: 'string', description: '已收藏表情的 ID（如 stk_xxx）或名称/关键词' },
       },
-      required: ['sessionId', 'stickerIdOrName'],
+      required: ['deliveryId', 'sessionId', 'stickerIdOrName'],
       additionalProperties: false,
     },
   },
@@ -172,11 +189,12 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        deliveryId,
         sessionId: { type: 'string', description: '目标 QQ 会话 ID' },
         messageId: { type: 'string', description: '要贴表情的原消息 ID' },
         emojiId: { type: 'string', description: 'QQ 表情 ID（数字字符串，例如 "76" 点赞、"66" 爱心）' },
       },
-      required: ['sessionId', 'messageId', 'emojiId'],
+      required: ['deliveryId', 'sessionId', 'messageId', 'emojiId'],
       additionalProperties: false,
     },
   },
@@ -188,6 +206,13 @@ function writeMessage(msg: Record<string, unknown>): void {
 
 async function handleToolCall(name: string, args: Record<string, unknown>): Promise<{ text: string; isError?: boolean }> {
   try {
+    // 兼容由宿主为单次任务启动的旧进程。共享进程不猜测“最近一个会话”。
+    if (process.env.DSS_QQ_DELIVERY_ID && process.env.DSS_QQ_SESSION_ID && (name.startsWith('qq_send_') || ['qq_react_emoji', 'qq_collect_sticker', 'qq_discover_stickers', 'qq_search_stickers'].includes(name))) {
+      if (!args.sessionId && name.includes('sticker')) args = { ...args, sessionId: process.env.DSS_QQ_SESSION_ID };
+      if (args.sessionId !== process.env.DSS_QQ_SESSION_ID || (args.deliveryId && args.deliveryId !== process.env.DSS_QQ_DELIVERY_ID))
+        return { text: '本进程仅可交付最初绑定的会话和任务。', isError: true };
+      args = { ...args, deliveryId: process.env.DSS_QQ_DELIVERY_ID };
+    }
     if (name === 'qq_list_open_sessions') {
       const res = await fetch(`${BRIDGE_BASE}/api/tools/sessions`, { signal: AbortSignal.timeout(8000) });
       const data = (await res.json()) as { ok?: boolean; sessions?: unknown[] };
@@ -260,6 +285,7 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          deliveryId: String(args.deliveryId || ''),
           sessionId: String(args.sessionId || ''),
           text: String(args.text || ''),
         }),
@@ -295,12 +321,14 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        deliveryId: String(args.deliveryId || ''),
         sessionId: String(args.sessionId || ''),
         kind,
+        selectedVersion: args.selectedVersion,
         filePath: args.filePath ? String(args.filePath) : undefined,
         targetUserId: args.userId ? String(args.userId) : undefined,
       }),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(200_000),
     });
     const data = (await res.json()) as { ok?: boolean; detail?: string; messageId?: string };
     return {
@@ -309,7 +337,8 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
     };
   } catch (err) {
     return {
-      text: `调用 DSS-QQ-Bridge (${BRIDGE_BASE}) 失败，请确认桥接服务正在运行：${err instanceof Error ? err.message : String(err)}`,
+      text: name.startsWith('qq_send_') ? '发送结果未知，仅核对原任务回执，不重复投递。'
+        : `调用 DSS-QQ-Bridge (${BRIDGE_BASE}) 失败，请确认桥接服务正在运行：${err instanceof Error ? err.message : String(err)}`,
       isError: true,
     };
   }
@@ -354,7 +383,11 @@ async function processLine(line: string): Promise<void> {
   }
 
   if (req.method === 'tools/list') {
-    writeMessage({ id: req.id, result: { tools: TOOLS } });
+    const scoped = process.env.DSS_QQ_SESSION_ID && process.env.DSS_QQ_DELIVERY_ID;
+    const tools = scoped ? TOOLS.map(tool => ({ ...tool, inputSchema: { ...tool.inputSchema,
+      required: tool.inputSchema.required?.filter(key => key !== 'deliveryId'),
+    } })) : TOOLS;
+    writeMessage({ id: req.id, result: { tools } });
     return;
   }
 

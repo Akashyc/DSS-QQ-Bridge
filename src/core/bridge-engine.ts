@@ -15,13 +15,14 @@ import type {
   ResolvedSessionPreferences,
   RuleSimulationInput,
   RuleSimulationResult,
+  RuleSimulationRound,
   SessionConfig,
   SessionPreferenceOverrides,
   StickerItem,
   StreamDecisionTag,
   TemplateId,
 } from '../types/protocol.js';
-import { LocalStateStore, scanLocalDshProfiles, type LocalCredentialsMap } from '../storage/state-store.js';
+import { LocalStateStore, scanLocalDshProfiles, type LocalCredentialsMap, type PersistedDedupeReceipts } from '../storage/state-store.js';
 import { DEFAULT_GROUP_PREFERENCES, DEFAULT_PRIVATE_PREFERENCES, SESSION_TEMPLATES } from '../config/templates.js';
 import { resolveSessionPreferences } from '../config/resolver.js';
 import { computeHostMigrationDiff, type HostDriver, type HostRemoteSessionSummary, type HostRemoteWorkspaceSummary } from '../drivers/host-driver.js';
@@ -30,7 +31,7 @@ import { createBuiltinDrivers } from '../drivers/mock-drivers.js';
 import { DshConnectorDriver } from '../drivers/dsh-connector-driver.js';
 import { DshHeadlessDriver } from '../drivers/dsh-headless-driver.js';
 import { CodexAppServerDriver } from '../drivers/codex-app-server-driver.js';
-import type { QQAdapter } from '../adapters/adapter.js';
+import type { QQAdapter, OutboundMessagePayload, SendReceipt } from '../adapters/adapter.js';
 import { OneBotV11Adapter } from '../adapters/onebot-v11.js';
 import { OfficialQQAdapter } from '../adapters/official-qq.js';
 import {
@@ -39,12 +40,15 @@ import {
   stripQQFaceTags,
 } from '../adapters/qq-faces.js';
 import { AdaptivePacingEngine } from './pacing.js';
+import { prepareMedia, MediaRejected } from './media-delivery.js';
+import { topicKey, rehearseConversation, stopPosting, cancelGeneration, videoRequest } from './group-conversation.js';
 import { CreativeTaskManager } from './task-manager.js';
 
 interface MergeBuffer {
   sessionId: string;
   senderId: string;
   firstTimestamp: number;
+  isNatural: boolean;
   events: IncomingMessageEvent[];
   timer: NodeJS.Timeout | null;
 }
@@ -53,6 +57,48 @@ interface FollowUpState {
   speakerId: string;
   expiresAt: number;
   remainingTurns: number;
+  topic: string;
+}
+
+interface GroupContextEntry {
+  eventId: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  timestamp: number;
+  topic: string;
+  originalText: string;
+  quoted?: boolean;
+  isBot?: boolean;
+}
+
+interface DeliveryContext {
+  sessionId: string;
+  revision: number;
+  driverId: string;
+  hostSessionId: string;
+  botSelfId: string;
+  initiatorId: string;
+  isOwner: boolean;
+  replyToEventId: string;
+  sourceEventIds: string[];
+  task?: CreativeTask;
+  outputDir: string;
+  preparingMedia?: boolean;
+  stickerSources?: Map<string, string>;
+  backgroundOnly?: boolean;
+  stopped?: boolean;
+  uncertain?: boolean;
+}
+
+function channelKey(accountId: string, type: SessionConfig['channelType'], id: string): string {
+  return `${accountId}:${type}:${encodeURIComponent(id).replaceAll("'", '%27')}`;
+}
+
+function memberAllowed(sess: SessionConfig, userId: string, isOwner: boolean): boolean {
+  if (sess.blockedMembers.includes(userId)) return false;
+  if (sess.channelType !== 'group' || sess.memberScope === 'all') return true;
+  return sess.allowedMembers.length > 0 && (isOwner || sess.allowedMembers.includes(userId));
 }
 
 export interface BridgeEngineOptions {
@@ -87,11 +133,12 @@ export class DSSQQBridgeEngine {
   private readonly stateStore: LocalStateStore | null;
 
   private readonly seenEvents = new Map<string, number>();
-  private deliveryReceipts: Array<{ sessionId: string; messageId?: string; status: string; timestamp: number }> = [];
+  private deliveryReceipts: PersistedDedupeReceipts['receipts'] = [];
   private readonly mediaCacheDir: string;
+  private readonly outputRoot: string;
   private readonly mergeBuffers = new Map<string, MergeBuffer>();
   private readonly emptyAtWindows = new Map<string, number>();
-  private readonly naturalBuffers = new Map<string, Array<{ senderName: string; text: string; timestamp: number }>>();
+  private readonly naturalBuffers = new Map<string, Array<{ eventId: string; senderName: string; text: string; timestamp: number }>>();
   private readonly naturalLastCheck = new Map<string, number>();
   /** 自然参与热聊升温 / 冷场降温状态：热聊窗口允许多位群友连续接梗，连续冷场自动指数拉长冷却 */
   private readonly naturalEngagement = new Map<
@@ -104,15 +151,18 @@ export class DSSQQBridgeEngine {
     { timer: NodeJS.Timeout; firstAt: number; events: IncomingMessageEvent[]; isOwner: boolean }
   >();
   /** 同群近期公开上下文缓存（含未点名群友发言与语音转写，严格按群隔离，最多 12 条 / 10 分钟） */
-  private readonly recentGroupContext = new Map<
-    string,
-    Array<{ eventId?: string; senderName: string; text: string; timestamp: number; isBot?: boolean }>
-  >();
+  private readonly recentGroupContext = new Map<string, GroupContextEntry[]>();
   /** 按 QQ 会话串行化宿主对话轮次，杜绝同群长任务未完时下一条消息抢读旧输出导致串台 */
   private readonly sessionTurnQueues = new Map<string, Promise<void>>();
+  private readonly queuedRequests = new Map<string, { event: IncomingMessageEvent; resume?: () => void }>();
+  private readonly activeGeneration = new Map<string, DeliveryContext>();
+  private readonly followedUp = new WeakSet<IncomingMessageEvent>();
   private readonly followUps = new Map<string, FollowUpState>();
   private readonly rateBuckets = new Map<string, number[]>();
-  private readonly recentSessionImages = new Map<string, Array<{ url?: string; file?: string; timestamp: number }>>();
+  private readonly recentSessionImages = new Map<string, Array<{ eventId: string; url?: string; file?: string; timestamp: number }>>();
+  private readonly withdrawn = new Map<string, number>();
+  private readonly sessionRevision = new Map<string, number>();
+  private readonly deliveryContexts = new Map<string, DeliveryContext>();
   /** 近 5 分钟已通过 MCP/兜底发送过的本机媒体路径，防重复发两条语音/图片 */
   private readonly recentMediaSent = new Map<string, number>();
   /** 单会话最近一次成功发送 QQ 语音条的时间戳，用于避免发了语音又重复发同一句文字 */
@@ -138,7 +188,8 @@ export class DSSQQBridgeEngine {
     this.mediaCacheDir = options.stateFilePath
       ? path.join(path.dirname(options.stateFilePath), 'media-cache')
       : path.join(process.cwd(), 'data', 'media-cache');
-    this.pruneOldMediaCache();
+    this.outputRoot = path.resolve(process.env.DSS_QQ_OUTPUT_ROOT || path.join(path.dirname(this.mediaCacheDir), 'delivery-output'));
+    if (this.stateStore) this.pruneOldMediaCache();
     // 默认仅注册两大桌面端宿主驱动（DSH Desktop 与 Codex Desktop，不注册 CLI 驱动）；模拟驱动仅在单元测试夹具模式下加载
     this.drivers.set(this.dshConnectorDriver.id, this.dshConnectorDriver);
     this.drivers.set(this.codexRealDriver.id, this.codexRealDriver);
@@ -149,7 +200,12 @@ export class DSSQQBridgeEngine {
     }
     this.taskManager = new CreativeTaskManager({
       taskRunDurationMs: options.taskRunDurationMs ?? 3800,
-      onUpdate: (task) => this.emit('task', task),
+      onUpdate: task => {
+        if (task.deliveryStatus !== 'pending' && task.deliveryStatus !== 'paused-ambiguous') this.deliveryContexts.delete(task.taskId);
+        if (task.progress !== 'queued') this.queuedRequests.delete(task.taskId);
+        if (task.origin === 'delegated') this.persistDedupeReceipts();
+        this.emit('task', task);
+      },
       onReadyToDeliver: async (task) => this.handleTaskDelivery(task),
     });
 
@@ -158,17 +214,25 @@ export class DSSQQBridgeEngine {
       if (this.credentials.dshConnectorToken) {
         this.dshConnectorDriver.updateConfig({ token: this.credentials.dshConnectorToken });
       }
-      const dedupe = this.stateStore.loadDedupeReceipts();
-      for (const [k, ts] of Object.entries(dedupe.seenEvents)) {
-        this.seenEvents.set(k, ts);
-      }
-      this.deliveryReceipts = dedupe.receipts;
     }
     const loaded = this.stateStore?.load();
     if (loaded) {
       this.hydrateFromPersisted(loaded);
     } else if (options.enableTestFixtures) {
       this.seedTestFixtures();
+    }
+    if (this.stateStore) {
+      const dedupe = this.stateStore.loadDedupeReceipts();
+      for (const [k, ts] of Object.entries(dedupe.seenEvents)) {
+        this.seenEvents.set(k, ts);
+      }
+      for (const [key, until] of Object.entries(dedupe.withdrawn ?? {})) {
+        if (until > Date.now()) this.withdrawn.set(key, until);
+      }
+      this.deliveryReceipts = dedupe.receipts.map(r => r.status === 'sending' ? { ...r, status: 'unknown' } : r);
+      for (const t of dedupe.tasks ?? []) {
+        if (this.sessions.get(t.sessionId)?.accountId === t.accountId) this.taskManager.restore(t);
+      }
     }
   }
 
@@ -223,15 +287,38 @@ export class DSSQQBridgeEngine {
 
     this.sessions.clear();
     for (const s of saved.sessions) {
-      this.sessions.set(s.sessionId, s);
+      if (!this.accounts.has(s.accountId) || !s.channelId) continue;
+      const key = channelKey(s.accountId, s.channelType, s.channelId);
+      if (s.sessionId !== key && s.sessionId !== `${s.channelType}:${s.channelId}`) continue;
+      s.sessionId = key;
+      // 旧版本明确约定空数组表示全群。缺失、损坏或冲突的记录不扩大授权。
+      if (s.memberScope !== 'all' && s.memberScope !== 'selected') {
+        s.memberScope = s.memberScope == null && Array.isArray(s.allowedMembers) && !s.allowedMembers.length ? 'all' : 'selected';
+      }
+      if (!Array.isArray(s.allowedMembers)) s.allowedMembers = [];
+      if (this.sessions.has(key)) {
+        this.sessions.get(key)!.open = false;
+        continue;
+      }
+      this.sessions.set(key, s);
     }
 
     this.hostBindings.clear();
+    const hostUse = new Map<string, number>();
     for (const b of saved.hostBindings ?? []) {
+      if (!b.hostSessionId || !b.accountId) continue;
+      const key = JSON.stringify([b.driverId, b.hostSessionId]);
+      hostUse.set(key, (hostUse.get(key) ?? 0) + 1);
+    }
+    for (const b of saved.hostBindings ?? []) {
+      const s = this.findSession(b.sessionId, b.accountId);
+      if (!s || !b.accountId || b.accountId !== s.accountId || b.driverId !== (s.driverId || this.accounts.get(s.accountId)?.driverId)) continue;
+      b.sessionId = s.sessionId;
+      if (b.hostSessionId && hostUse.get(JSON.stringify([b.driverId, b.hostSessionId])) !== 1) continue;
       this.hostBindings.set(b.sessionId, b);
       const drv = this.drivers.get(b.driverId);
       if (drv?.setBoundSessionId && b.hostSessionId) {
-        drv.setBoundSessionId(`${b.accountId}:${b.sessionId}`, b.hostSessionId);
+        drv.setBoundSessionId(b.sessionId, b.hostSessionId);
       }
     }
 
@@ -239,6 +326,21 @@ export class DSSQQBridgeEngine {
       this.stickers.length = 0;
       this.stickers.push(...saved.stickers);
     }
+  }
+
+  /** 只兼容可以唯一定位的旧会话编号，绝不按当前窗口或列表顺序猜账号。 */
+  private findSession(id: string, accountId?: string): SessionConfig | undefined {
+    const exact = this.sessions.get(id);
+    if (exact) return !accountId || exact.accountId === accountId ? exact : undefined;
+    if (!/^(group|private):/.test(id)) return undefined;
+    const candidates = [...this.sessions.values()].filter(s =>
+      (!accountId || s.accountId === accountId) && `${s.channelType}:${s.channelId}` === id);
+    return candidates.length === 1 ? candidates[0] : undefined;
+  }
+
+  private isHostBoundElsewhere(sessionId: string, driverId: string, hostSessionId: string): boolean {
+    return [...this.hostBindings.values()].some(b =>
+      b.sessionId !== sessionId && b.driverId === driverId && b.hostSessionId === hostSessionId);
   }
 
   private persistState(): void {
@@ -308,7 +410,7 @@ export class DSSQQBridgeEngine {
 
     // 预置 3 个典型会话：本人私聊、星空观测社（文档同款示例）、未开放测试群
     const privateSess: SessionConfig = {
-      sessionId: 'private:100000001',
+      sessionId: channelKey(acc.accountId, 'private', '100000001'),
       accountId: acc.accountId,
       channelType: 'private',
       channelId: '100000001',
@@ -322,6 +424,7 @@ export class DSSQQBridgeEngine {
         asrAutoTranscribe: true,
         visionAutoUnderstand: true,
       },
+      memberScope: 'all',
       allowedMembers: ['100000001'],
       blockedMembers: [],
       botMembers: [],
@@ -335,7 +438,7 @@ export class DSSQQBridgeEngine {
     };
 
     const starGroup: SessionConfig = {
-      sessionId: 'group:10001',
+      sessionId: channelKey(acc.accountId, 'group', '10001'),
       accountId: acc.accountId,
       channelType: 'group',
       channelId: '10001',
@@ -349,6 +452,7 @@ export class DSSQQBridgeEngine {
         imageGenEnabled: true,
         videoGenEnabled: false,
       },
+      memberScope: 'all',
       allowedMembers: [],
       blockedMembers: [],
       botMembers: ['999001'],
@@ -362,7 +466,7 @@ export class DSSQQBridgeEngine {
     };
 
     const closedGroup: SessionConfig = {
-      sessionId: 'group:20002',
+      sessionId: channelKey(acc.accountId, 'group', '20002'),
       accountId: acc.accountId,
       channelType: 'group',
       channelId: '20002',
@@ -371,6 +475,7 @@ export class DSSQQBridgeEngine {
       paused: false,
       templateId: null,
       overrides: {},
+      memberScope: 'all',
       allowedMembers: [],
       blockedMembers: [],
       botMembers: [],
@@ -494,6 +599,7 @@ export class DSSQQBridgeEngine {
         (c) => !c.used && c.expiresAt > Date.now(),
       ),
       tasks: this.taskManager.listTasks(),
+      receipts: this.deliveryReceipts.filter(r => r.accountId && this.sessions.get(r.sessionId)?.accountId === r.accountId).slice(-100),
       liveStream: this.liveStream.slice(-120),
       diagnostics: this.diagnostics.slice(-80).reverse(),
       stickers: this.stickers,
@@ -520,38 +626,87 @@ export class DSSQQBridgeEngine {
     }
   }
 
-  private persistDedupeReceipts(): void {
-    if (!this.stateStore) return;
+  private persistDedupeReceipts(): boolean {
+    if (!this.stateStore) return true;
     const seenObj: Record<string, number> = {};
     for (const [k, ts] of this.seenEvents) {
       seenObj[k] = ts;
     }
-    this.stateStore.saveDedupeReceipts({
+    return this.stateStore.saveDedupeReceipts({
       seenEvents: seenObj,
+      withdrawn: Object.fromEntries(this.withdrawn),
       receipts: this.deliveryReceipts,
+      tasks: this.taskManager.listTasks().filter(t => t.origin === 'delegated').reverse()
+        .map(({ prompt: _prompt, outputSummary: _summary, ...metadata }) => metadata),
     });
+  }
+
+  private isWithdrawn(sessionId: string, messageId: string): boolean {
+    return (this.withdrawn.get(JSON.stringify([sessionId, messageId])) ?? 0) > Date.now();
+  }
+
+  /** 变更后再恢复原值也不会令旧回合、旧作品重新获准。 */
+  private invalidateSession(sessionId: string, reason: string): void {
+    this.sessionRevision.set(sessionId, (this.sessionRevision.get(sessionId) ?? 0) + 1);
+    for (const [key, buf] of this.mergeBuffers) {
+      if (buf.sessionId !== sessionId) continue;
+      if (buf.timer) clearTimeout(buf.timer);
+      this.mergeBuffers.delete(key);
+    }
+    const wave = this.naturalDebounceWaves.get(sessionId);
+    if (wave) clearTimeout(wave.timer);
+    this.naturalDebounceWaves.delete(sessionId);
+    this.recentGroupContext.delete(sessionId);
+    this.recentSessionImages.delete(sessionId);
+    this.naturalBuffers.delete(sessionId);
+    this.naturalEngagement.delete(sessionId);
+    this.followUps.delete(sessionId);
+    for (const k of this.emptyAtWindows.keys()) if (k.startsWith(sessionId + '::')) this.emptyAtWindows.delete(k);
+    this.taskManager.invalidatePending(t => t.sessionId === sessionId, reason);
+    for (const [id, ctx] of this.deliveryContexts) if (ctx.sessionId === sessionId) this.deliveryContexts.delete(id);
+  }
+
+  private invalidateAccount(accountId: string, reason: string): void {
+    for (const s of this.sessions.values()) if (s.accountId === accountId) this.invalidateSession(s.sessionId, reason);
+  }
+
+  private clearHostBinding(sessionId: string): void {
+    this.hostBindings.delete(sessionId);
+    for (const driver of this.drivers.values()) driver.setBoundSessionId?.(sessionId, null);
+  }
+
+  private invalidateOwnerScope(accountId: string, scope: string): void {
+    if (scope === 'private') this.invalidateAccount(accountId, '本人绑定变更');
+    else this.invalidateSession(channelKey(accountId, 'group', scope), '本群本人绑定变更');
+  }
+
+  private deliveryAllowed(ctx: DeliveryContext, allowPaused = false): boolean {
+    const sess = this.sessions.get(ctx.sessionId);
+    const acc = sess && this.accounts.get(sess.accountId);
+    if (ctx.stopped || ctx.uncertain || !this.globalEnabled || !sess?.open || sess.paused || !acc || acc.paused || acc.botSelfId !== ctx.botSelfId ||
+        (this.sessionRevision.get(ctx.sessionId) ?? 0) !== ctx.revision ||
+        ctx.sourceEventIds.some(id => this.isWithdrawn(ctx.sessionId, id)) ||
+        !memberAllowed(sess, ctx.initiatorId, ctx.isOwner) ||
+        (ctx.isOwner && !this.isVerifiedOwner(acc, sess.channelType, sess.channelId, ctx.initiatorId))) return false;
+    const driver = this.drivers.get(sess.driverId || acc.driverId);
+    if (!driver || driver.id !== ctx.driverId || (ctx.hostSessionId && driver.getBoundSessionId &&
+        driver.getBoundSessionId(ctx.sessionId) !== ctx.hostSessionId)) return false;
+    const prefs = resolveSessionPreferences(acc, sess, driver.capabilities);
+    if (prefs.participationMode.effectiveValue === 'silent' ||
+       (prefs.dndEnabled.effectiveValue && this.isInDndWindow(prefs.dndStart.effectiveValue, prefs.dndEnd.effectiveValue))) return false;
+    if (!ctx.task) return true;
+    return ctx.isOwner && (ctx.task.deliveryStatus === 'pending' || (allowPaused && ctx.task.deliveryStatus === 'paused-ambiguous')) && prefs.offloadCreativeToSubagent.effectiveValue &&
+      (ctx.task.type === 'video-gen' ? prefs.videoGenEnabled.effectiveValue : prefs.imageGenEnabled.effectiveValue);
   }
 
   setGlobalEnabled(enabled: boolean): void {
     this.globalEnabled = enabled;
     if (!enabled) {
-      // 清空连发等待缓冲、原生取消所有在途宿主回合、作废待发任务并断开连接
-      for (const [, buf] of this.mergeBuffers) {
-        if (buf.timer) clearTimeout(buf.timer);
-      }
-      this.mergeBuffers.clear();
-      this.emptyAtWindows.clear();
-      this.naturalBuffers.clear();
-      for (const [, wave] of this.naturalDebounceWaves) {
-        clearTimeout(wave.timer);
-      }
-      this.naturalDebounceWaves.clear();
-      this.naturalEngagement.clear();
-      this.taskManager.invalidatePending(() => true, '全局总开关已关闭（急停）');
+      for (const sid of this.sessions.keys()) this.invalidateSession(sid, '全局急停');
       for (const [sid, binding] of this.hostBindings) {
         const drv = this.drivers.get(binding.driverId);
         if (drv?.cancelSessionTurn) {
-          void drv.cancelSessionTurn(`${binding.accountId}:${sid}`);
+          void drv.cancelSessionTurn(sid);
         }
       }
       for (const [, adapter] of this.liveAdapters) {
@@ -682,6 +837,23 @@ export class DSSQQBridgeEngine {
   ): AccountConfig | null {
     const acc = this.accounts.get(accountId);
     if (!acc) return null;
+    const changedHost = (patch.workspaceId !== undefined && patch.workspaceId !== acc.workspaceId) ||
+        (patch.workspaceDir && patch.workspaceDir.trim() !== acc.workspaceDir) ||
+        (patch.agentName !== undefined && patch.agentName !== acc.agentName) ||
+        (patch.soulId !== undefined && patch.soulId !== acc.soulId);
+    if ((patch.paused && !acc.paused) || changedHost || patch.capabilities) {
+      this.invalidateAccount(accountId, '账号、宿主或能力配置变更');
+    }
+    for (const s of this.sessions.values()) {
+      if (s.accountId !== accountId) continue;
+      if (changedHost) this.clearHostBinding(s.sessionId);
+      const changes = s.channelType === 'group' ? patch.groupDefaults : patch.privateDefaults;
+      if (changes && (['imageGenEnabled', 'videoGenEnabled', 'offloadCreativeToSubagent', 'participationMode',
+          'dndEnabled', 'dndStart', 'dndEnd', 'voiceReply', 'imageReply'] as const)
+          .some(k => k in changes && changes[k] !== acc.defaults[s.channelType][k])) {
+        this.invalidateSession(s.sessionId, '账号默认权限变更');
+      }
+    }
     if (patch.remark !== undefined) acc.remark = patch.remark;
     if (typeof patch.paused === 'boolean') acc.paused = patch.paused;
     if (patch.workspaceId !== undefined) acc.workspaceId = patch.workspaceId;
@@ -708,6 +880,7 @@ export class DSSQQBridgeEngine {
   }
 
   removeAccount(accountId: string): boolean {
+    this.invalidateAccount(accountId, '账号移除');
     const adapter = this.liveAdapters.get(accountId);
     if (adapter) {
       void adapter.disconnect();
@@ -736,7 +909,7 @@ export class DSSQQBridgeEngine {
     const acc = this.accounts.get(params.accountId);
     if (!acc || !params.channelId.trim()) return null;
     const cid = params.channelId.trim();
-    const sessionId = `${params.channelType}:${cid}`;
+    const sessionId = channelKey(acc.accountId, params.channelType, cid);
     if (this.sessions.has(sessionId)) return this.sessions.get(sessionId)!;
 
     const sess: SessionConfig = {
@@ -749,6 +922,7 @@ export class DSSQQBridgeEngine {
       paused: false,
       templateId: null,
       overrides: {},
+      memberScope: 'all',
       allowedMembers: [],
       blockedMembers: [],
       botMembers: [],
@@ -785,7 +959,8 @@ export class DSSQQBridgeEngine {
     note?: string,
     hostSessionTitle?: string,
   ): Promise<{ ok: boolean; binding?: HostSessionBinding; error?: string }> {
-    const sess = this.sessions.get(sessionId);
+    const sess = this.findSession(sessionId);
+    if (sess) sessionId = sess.sessionId;
     if (!sess) return { ok: false, error: '目标 QQ 会话不存在' };
     const acc = this.accounts.get(sess.accountId);
     if (!acc) return { ok: false, error: '所属账号不存在' };
@@ -824,6 +999,8 @@ export class DSSQQBridgeEngine {
       finalNote = '手动绑定已有宿主会话';
     }
 
+    if (this.isHostBoundElsewhere(sessionId, drv.id, finalId)) return { ok: false, error: '该宿主会话已绑定其他 QQ 会话' };
+    this.invalidateSession(sessionId, '宿主会话换绑');
     const binding: HostSessionBinding = {
       sessionId,
       accountId: acc.accountId,
@@ -838,7 +1015,7 @@ export class DSSQQBridgeEngine {
       note: finalNote,
     };
     this.hostBindings.set(sessionId, binding);
-    drv.setBoundSessionId?.(`${acc.accountId}:${sessionId}`, finalId);
+    drv.setBoundSessionId?.(sessionId, finalId);
 
     this.pushDiagnostic({
       accountId: acc.accountId,
@@ -900,12 +1077,14 @@ export class DSSQQBridgeEngine {
 
   /** 解除/重置 QQ 会话的宿主绑定（下一次接话将创建全新隔离会话） */
   resetHostSession(sessionId: string): HostSessionBinding | null {
-    const sess = this.sessions.get(sessionId);
+    const sess = this.findSession(sessionId);
+    if (sess) sessionId = sess.sessionId;
     if (!sess) return null;
     const acc = this.accounts.get(sess.accountId);
     if (!acc) return null;
-    const drv = this.drivers.get(acc.driverId);
-    drv?.setBoundSessionId?.(`${acc.accountId}:${sessionId}`, null);
+    const drv = this.drivers.get(sess.driverId || acc.driverId);
+    this.invalidateSession(sessionId, '宿主会话解绑');
+    drv?.setBoundSessionId?.(sessionId, null);
 
     const binding: HostSessionBinding = {
       sessionId,
@@ -937,9 +1116,10 @@ export class DSSQQBridgeEngine {
   batchApplyTemplate(sessionIds: string[], templateId: TemplateId | null): number {
     let count = 0;
     for (const sid of sessionIds) {
-      const s = this.sessions.get(sid);
+      const s = this.findSession(sid);
       if (!s) continue;
       if (templateId && !SESSION_TEMPLATES[templateId].applicableTo.includes(s.channelType)) continue;
+      if (s.templateId !== templateId) this.invalidateSession(s.sessionId, '模板变更');
       s.templateId = templateId;
       count++;
     }
@@ -948,9 +1128,28 @@ export class DSSQQBridgeEngine {
     return count;
   }
 
+  simulateConversation(sessionId: string, steps: RuleSimulationInput[], compareBots = false): RuleSimulationRound[] {
+    const primary = this.findSession(sessionId);
+    if (!primary || !Array.isArray(steps) || !steps.length || steps.length > 40 ||
+        steps.some(s => !s || typeof s.text !== 'string' || s.text.length > 2000)) return [];
+    const sessions = [primary];
+    if (compareBots && primary.channelType === 'group') {
+      for (const s of this.sessions.values()) {
+        if (s.channelType === 'group' && s.channelId === primary.channelId && s.accountId !== primary.accountId) sessions.push(s);
+      }
+    }
+    const targets = sessions.flatMap(session => {
+      const a = this.accounts.get(session.accountId)!;
+      const driver = this.drivers.get(session.driverId || a.driverId);
+      return driver ? [{ session, name: a.botDisplayName, prefs: resolveSessionPreferences(a, session, driver.capabilities),
+        plainMessages: a.capabilities.canReceivePlainGroupMsg }] : [];
+    });
+    return rehearseConversation(targets, steps, input => this.simulateRule(input));
+  }
+
   /** 规则预览模拟器（纯模拟，不调用宿主、不发 QQ） */
   simulateRule(input: RuleSimulationInput): RuleSimulationResult {
-    const sess = this.sessions.get(input.sessionId);
+    const sess = this.findSession(input.sessionId);
     if (!sess) {
       return {
         bridgeDecision: { allowed: false, tag: '未找到会话', reason: '目标会话不存在' },
@@ -959,7 +1158,7 @@ export class DSSQQBridgeEngine {
       };
     }
     const acc = this.accounts.get(sess.accountId)!;
-    const drv = this.drivers.get(acc.driverId)!;
+    const drv = this.drivers.get(sess.driverId || acc.driverId)!;
     const simAcc: AccountConfig =
       typeof input.onlyAtEvents === 'boolean'
         ? { ...acc, capabilities: { ...acc.capabilities, canReceivePlainGroupMsg: !input.onlyAtEvents } }
@@ -967,8 +1166,13 @@ export class DSSQQBridgeEngine {
     const resolved = resolveSessionPreferences(simAcc, sess, drv.capabilities);
     const isOwner = input.senderRole === 'owner';
 
+    if (!this.globalEnabled || acc.paused) {
+      return { bridgeDecision: { allowed: false, tag: '已急停拦截', reason: '总开关已关闭或账号暂停' },
+        hostPayloadPreview: '不调用宿主', taskAndDeliveryPreview: '无变化' };
+    }
+
     // 模拟只上报 @ 且本消息不带 @
-    if (sess.channelType === 'group' && input.onlyAtEvents && !input.mentionsBot) {
+    if (sess.channelType === 'group' && !simAcc.capabilities.canReceivePlainGroupMsg && !input.mentionsBot) {
       return {
         bridgeDecision: { allowed: false, tag: '接入端不上报', reason: '当前接入仅上报 @ 消息，这条不带 @ 的消息不会到达桥' },
         hostPayloadPreview: '不调用宿主',
@@ -978,7 +1182,7 @@ export class DSSQQBridgeEngine {
       };
     }
 
-    if (isOwner && /别发了|停停停|取消投递/.test(input.text)) {
+    if (isOwner && !input.mentionsOtherUser && (stopPosting.test(input.text) || cancelGeneration.test(input.text))) {
       return {
         bridgeDecision: { allowed: true, tag: '本人叫停投递', reason: '已核实本人身份与原会话，优先于合并与限频立即拦截' },
         hostPayloadPreview: '不调用宿主（由桥直接处理撤销）',
@@ -989,6 +1193,13 @@ export class DSSQQBridgeEngine {
     if (!sess.open || sess.paused) {
       return {
         bridgeDecision: { allowed: false, tag: '未开放跳过', reason: !sess.open ? '本会话尚未开放' : '本会话已暂停' },
+        hostPayloadPreview: '不调用宿主',
+        taskAndDeliveryPreview: '无变化',
+      };
+    }
+    if (sess.channelType === 'group' && sess.memberScope === 'selected' && !sess.allowedMembers.length) {
+      return {
+        bridgeDecision: { allowed: false, tag: '仅选定成员', reason: '仅选定成员的名单为空，暂停普通接话' },
         hostPayloadPreview: '不调用宿主',
         taskAndDeliveryPreview: '无变化',
       };
@@ -1017,6 +1228,14 @@ export class DSSQQBridgeEngine {
       };
     }
 
+    if (resolved.dndEnabled.effectiveValue && this.isInDndWindow(resolved.dndStart.effectiveValue, resolved.dndEnd.effectiveValue)) {
+      return { bridgeDecision: { allowed: false, tag: '免打扰拦截', reason: '当前处于免打扰时段' },
+        hostPayloadPreview: '不调用宿主', taskAndDeliveryPreview: '无变化' };
+    }
+    if (input.mentionsOtherUser && !input.mentionsBot && !input.repliesToBot) {
+      return { bridgeDecision: { allowed: false, tag: '避让', reason: '明确点名其他成员或机器人' },
+        hostPayloadPreview: '不调用宿主', taskAndDeliveryPreview: '无变化' };
+    }
     let triggered = sess.channelType === 'private';
     let triggerReason = '私聊直接回应';
     if (!triggered) {
@@ -1031,7 +1250,7 @@ export class DSSQQBridgeEngine {
       } else if (textHit) {
         triggered = true;
         triggerReason = textHit;
-      } else if (isOwner && input.hasSameGroupQuote && /画|视频|生图/.test(input.text)) {
+      } else if (isOwner && input.hasSameGroupQuote && detectCreativeDelegationIntent(input.text)) {
         triggered = true;
         triggerReason = '本人引用本群原文发起创作（免点名）';
       } else if (input.inFollowUpWindow && (mode === 'continuous' || mode === 'natural')) {
@@ -1065,10 +1284,9 @@ export class DSSQQBridgeEngine {
       };
     }
 
-    const wantsDraw = /画|生图/.test(input.text) && !/礼貌吗|什么意思/.test(input.text);
-    const wantsVideo = /视频|短片/.test(input.text) && !/礼貌吗|什么意思/.test(input.text);
-    const binding = this.hostBindings.get(sess.sessionId);
-
+    const creative = detectCreativeDelegationIntent(input.text);
+    const wantsVideo = creative && videoRequest.test(input.text);
+    const wantsDraw = creative && !wantsVideo;
     let taskPreview = '普通回复交回原会话';
     if (wantsVideo) {
       taskPreview =
@@ -1088,7 +1306,7 @@ export class DSSQQBridgeEngine {
 
     return {
       bridgeDecision: { allowed: true, tag: '允许进入宿主', reason: triggerReason },
-      hostPayloadPreview: `送入宿主「${drv.capabilities.displayName}」隔离会话 (${binding?.hostSessionId ?? '首次自动建会话'})${input.hasSameGroupQuote ? ' + 附一条同群核实引用' : ''}`,
+      hostPayloadPreview: `送入宿主「${drv.capabilities.displayName}」隔离会话${input.hasSameGroupQuote ? ' + 附一条同群核实引用' : ''}`,
       taskAndDeliveryPreview: taskPreview,
     };
   }
@@ -1142,7 +1360,7 @@ export class DSSQQBridgeEngine {
 
     let source = params.imageUrlOrPath?.trim() || '';
     if (!source && params.sessionId) {
-      const recent = this.recentSessionImages.get(params.sessionId) ?? [];
+      const recent = this.recentSessionImages.get(this.findSession(params.sessionId)?.sessionId ?? '') ?? [];
       const latest = recent[recent.length - 1];
       source = latest?.url || latest?.file || '';
     }
@@ -1203,7 +1421,7 @@ export class DSSQQBridgeEngine {
       tags: Array.from(new Set([cleanName, ...(params.tags ?? []).map((t) => t.trim()).filter(Boolean)])),
       emojiPreview: '🖼️',
       filePath: savedPath,
-      sourceSessionId: params.sessionId,
+      sourceSessionId: params.sessionId ? this.findSession(params.sessionId)?.sessionId ?? params.sessionId : undefined,
       createdAt: Date.now(),
     };
     this.stickers.push(item);
@@ -1641,6 +1859,44 @@ export class DSSQQBridgeEngine {
     }
   }
 
+  /** 发现结果仅在原回合内有效。不给 Agent 返回磁盘路径或带授权参数的下载地址。 */
+  async discoverToolStickers(params: Parameters<DSSQQBridgeEngine['discoverStickers']>[0] & { sessionId: string; deliveryId: string }) {
+    const ctx = this.getDeliveryContext(params.sessionId, params.deliveryId);
+    if (!ctx || ctx.task) return { ok: false, items: [], detail: '需要有效的当前会话和回合' };
+    const session = this.sessions.get(ctx.sessionId)!;
+    const result = await this.discoverStickers({ ...params, accountId: session.accountId });
+    const items: Array<{ url: string; title: string }> = [];
+    if (result.ok && this.getDeliveryContext(params.sessionId, params.deliveryId) === ctx) {
+      ctx.stickerSources ??= new Map();
+      for (const item of result.items) {
+        if (result.source !== 'local-folder' && !/^https?:\/\//i.test(item.url)) continue;
+        const ref = 'sticker_' + crypto.randomUUID();
+        ctx.stickerSources.set(ref, item.url);
+        items.push({ url: ref, title: item.title });
+      }
+    }
+    return { ok: !!items.length, items, detail: items.length ? '已找到当前回合可收藏的表情。' : '没有可用表情。' };
+  }
+
+  async collectToolSticker(params: Parameters<DSSQQBridgeEngine['collectSticker']>[0] & { sessionId: string; deliveryId: string }) {
+    const ctx = this.getDeliveryContext(params.sessionId, params.deliveryId);
+    if (!ctx || ctx.task) return { ok: false, detail: '当前回合无效，未收藏。' };
+    const image = this.recentSessionImages.get(ctx.sessionId)?.find(i => i.eventId === ctx.replyToEventId);
+    const source = params.imageUrlOrPath ? ctx.stickerSources?.get(params.imageUrlOrPath) : image?.url || image?.file;
+    if (!source) return { ok: false, detail: '仅可收藏本轮来图或本轮已发现的素材。' };
+    const result = await this.collectSticker({ ...params, sessionId: ctx.sessionId, imageUrlOrPath: source });
+    if (!result.sticker || (result.sticker.sourceSessionId && this.findSession(result.sticker.sourceSessionId)?.sessionId !== ctx.sessionId))
+      return { ok: false, detail: '素材未获准在本会话使用。' };
+    return { ok: true, sticker: { id: result.sticker.id, name: result.sticker.name }, detail: '已收藏到原会话。' };
+  }
+
+  searchToolStickers(query?: string, emotion?: string, sessionId?: string, deliveryId?: string) {
+    const ctx = sessionId && deliveryId ? this.getDeliveryContext(sessionId, deliveryId) : undefined;
+    return this.searchStickers(query, emotion)
+      .filter(s => !s.sourceSessionId || (!!ctx && this.findSession(s.sourceSessionId)?.sessionId === ctx.sessionId))
+      .map(({ id, name, tags, emotion, character }) => ({ id, name, tags, emotion, character }));
+  }
+
   /** 按关键词或情绪检索已收藏的自定义 QQ 表情包 */
   searchStickers(query?: string, emotion?: string): StickerItem[] {
     const q = (query || '').trim().toLowerCase();
@@ -1664,8 +1920,10 @@ export class DSSQQBridgeEngine {
   async sendStickerToSession(
     sessionId: string,
     stickerIdOrName: string,
+    deliveryId?: string,
   ): Promise<{ ok: boolean; status: string; messageId?: string; detail: string }> {
-    const sess = this.sessions.get(sessionId);
+    const sess = this.findSession(sessionId);
+    if (sess) sessionId = sess.sessionId;
     if (sess) {
       const acc = this.accounts.get(sess.accountId);
       if (acc) {
@@ -1712,10 +1970,11 @@ export class DSSQQBridgeEngine {
     }
 
     const target = stickerIdOrName.trim().toLowerCase();
+    const eligibleStickers = this.stickers.filter(s => !s.sourceSessionId || this.findSession(s.sourceSessionId)?.sessionId === sessionId);
     const found =
-      this.stickers.find((s) => s.id.toLowerCase() === target) ||
-      this.stickers.find((s) => s.name.toLowerCase() === target) ||
-      this.stickers.find((s) => s.name.toLowerCase().includes(target) || s.tags.some((t) => t.toLowerCase().includes(target)));
+      eligibleStickers.find(s => s.id.toLowerCase() === target) ||
+      eligibleStickers.find(s => s.name.toLowerCase() === target) ||
+      eligibleStickers.find(s => s.name.toLowerCase().includes(target) || s.tags.some(t => t.toLowerCase().includes(target)));
 
     if (!found) {
       return { ok: false, status: 'failed', detail: `未找到名为「${stickerIdOrName}」的已收藏自定义表情` };
@@ -1725,7 +1984,7 @@ export class DSSQQBridgeEngine {
     }
 
     const res = await this.sendToolMediaToSession({
-      sessionId,
+      sessionId, deliveryId,
       kind: 'image',
       filePath: found.filePath,
       isSticker: true,
@@ -1743,13 +2002,14 @@ export class DSSQQBridgeEngine {
     const acc = this.accounts.get(accountId);
     if (!acc || !userId.trim()) return null;
     const key = scope.trim() || 'private';
+    if (acc.ownerBindings[key] !== userId.trim()) this.invalidateOwnerScope(accountId, key);
     acc.ownerBindings[key] = userId.trim();
     if (ownerDisplayName !== undefined) {
       acc.ownerDisplayName = ownerDisplayName.trim() || undefined;
     }
     this.pushDiagnostic({
       accountId,
-      sessionId: key === 'private' ? 'owner-binding' : `group:${key}`,
+      sessionId: key === 'private' ? 'owner-binding' : channelKey(accountId, 'group', key),
       stage: 'gate',
       outcome: 'passed',
       reasonCode: 'OWNER_BOUND_MANUAL',
@@ -1763,6 +2023,7 @@ export class DSSQQBridgeEngine {
   removeOwnerBinding(accountId: string, scope: string): AccountConfig | null {
     const acc = this.accounts.get(accountId);
     if (!acc) return null;
+    if (acc.ownerBindings[scope]) this.invalidateOwnerScope(accountId, scope);
     delete acc.ownerBindings[scope];
     this.persistState();
     this.emit('state', this.getSnapshot());
@@ -1799,10 +2060,12 @@ export class DSSQQBridgeEngine {
     if (!acc || !toDrv) return { ok: false, reason: '账号或目标宿主驱动不存在' };
 
     const oldDriverId = acc.driverId;
+    this.invalidateAccount(accountId, '账号更换宿主');
     acc.driverId = toDriverId;
     // 切换宿主时清空旧宿主会话映射并作废旧待发任务（原会话不自动转交）
     for (const [sid, s] of this.sessions) {
-      if (s.accountId === accountId) {
+      if (s.accountId === accountId && !s.driverId) {
+        this.clearHostBinding(sid);
         this.hostBindings.set(sid, {
           sessionId: sid,
           accountId,
@@ -1817,10 +2080,6 @@ export class DSSQQBridgeEngine {
         });
       }
     }
-    this.taskManager.invalidatePending(
-      (t) => t.accountId === accountId,
-      `账号已从 ${oldDriverId} 交接至 ${toDriverId}，旧宿主待发任务自动作废`,
-    );
     this.pushDiagnostic({
       accountId,
       sessionId: 'account',
@@ -1854,6 +2113,12 @@ export class DSSQQBridgeEngine {
     target: 'dshConnector' | 'dsh' | 'codex',
     patch: { endpointUrl?: string; token?: string; command?: string; profile?: string; cwd?: string },
   ): void {
+    const driver = target === 'dshConnector' ? this.dshConnectorDriver : target === 'codex' ? this.codexRealDriver : this.dshRealDriver;
+    for (const sess of this.sessions.values()) {
+      if ((sess.driverId || this.accounts.get(sess.accountId)?.driverId) === driver.id) {
+        this.invalidateSession(sess.sessionId, '宿主连接配置变更');
+      }
+    }
     if (target === 'dshConnector') {
       this.dshConnectorDriver.updateConfig({ endpointUrl: patch.endpointUrl, token: patch.token });
       if (patch.token !== undefined) {
@@ -1961,6 +2226,10 @@ export class DSSQQBridgeEngine {
     const acc = this.accounts.get(params.accountId);
     if (!acc) return { ok: false, detail: '账号不存在' };
 
+    const previousId = acc.onebotConfig?.expectedBotId;
+    if (previousId && params.expectedBotId && previousId !== params.expectedBotId) {
+      return { ok: false, detail: '原账号与目标机器人不符，请单独登记新账号' };
+    }
     const resolvedToken = params.accessToken?.trim() || this.credentials.onebotTokens[params.accountId];
     if (params.accessToken?.trim()) {
       this.credentials.onebotTokens[params.accountId] = params.accessToken.trim();
@@ -1973,16 +2242,25 @@ export class DSSQQBridgeEngine {
     const autoReconnect = params.autoReconnect ?? acc.autoReconnect ?? true;
     const adapter = new OneBotV11Adapter({
       ...params,
+      expectedBotId: previousId || params.expectedBotId,
       accessToken: resolvedToken,
       autoReconnect,
       mediaCacheDir: this.mediaCacheDir,
       maxMediaMb: 16,
       asrFallback: (p) => this.runAsrFallback(p),
     });
-    adapter.onIncoming((ev) => void this.ingestMessage(ev));
-    adapter.onRecall((sid, mid) => this.handleMessageRecall(sid, mid));
+    adapter.onIncoming(ev => {
+      if (this.liveAdapters.get(acc.accountId) === adapter) void this.ingestMessage(ev);
+    });
+    adapter.onRecall((sid, mid) => {
+      if (this.liveAdapters.get(acc.accountId) === adapter) this.handleMessageRecall(sid, mid, params.accountId);
+    });
     adapter.onStatusChange((connected, detail) => {
       acc.connected = connected;
+      if (this.liveAdapters.get(acc.accountId) === adapter) {
+        if (connected) void this.reconcileReceipts(acc, adapter);
+        else this.invalidateAccount(acc.accountId, '连接中断，旧投递许可失效');
+      }
       this.pushDiagnostic({
         accountId: acc.accountId,
         sessionId: 'account',
@@ -2006,9 +2284,10 @@ export class DSSQQBridgeEngine {
       acc.onebotConfig = {
         wsUrl: params.wsUrl,
         accessToken: resolvedToken ? '***' : undefined,
-        expectedBotId: params.expectedBotId,
+        expectedBotId: acc.botSelfId,
         mediaDeliveryMode: params.mediaDeliveryMode,
       };
+      await this.reconcileReceipts(acc, adapter);
       const sync = await this.syncAccountRoster(acc.accountId);
       this.persistState();
       this.emit('state', this.getSnapshot());
@@ -2027,6 +2306,10 @@ export class DSSQQBridgeEngine {
     const acc = this.accounts.get(params.accountId);
     if (!acc) return { ok: false, detail: '账号不存在' };
 
+    if (acc.officialSdkConfig?.appId && acc.officialSdkConfig.appId !== params.appId &&
+        [...this.sessions.values()].some(s => s.accountId === acc.accountId)) {
+      return { ok: false, detail: '该账号已登记其他官方应用，请独立登记新应用' };
+    }
     const resolvedSecret = params.appSecret?.trim() || this.credentials.officialSecrets[params.accountId];
     if (!resolvedSecret) return { ok: false, detail: '请填写官方 AppSecret' };
     if (params.appSecret?.trim()) {
@@ -2048,9 +2331,15 @@ export class DSSQQBridgeEngine {
       maxMediaMb: 16,
       asrFallback: (p) => this.runAsrFallback(p),
     });
-    adapter.onIncoming((ev) => void this.ingestMessage(ev));
+    adapter.onIncoming(ev => {
+      if (this.liveAdapters.get(acc.accountId) === adapter) void this.ingestMessage(ev);
+    });
     adapter.onStatusChange((connected, detail) => {
       acc.connected = connected;
+      if (this.liveAdapters.get(acc.accountId) === adapter) {
+        if (connected) void this.reconcileReceipts(acc, adapter);
+        else this.invalidateAccount(acc.accountId, '连接中断，旧投递许可失效');
+      }
       this.pushDiagnostic({
         accountId: acc.accountId,
         sessionId: 'account',
@@ -2111,7 +2400,7 @@ export class DSSQQBridgeEngine {
     let updated = 0;
     const allEntries = [...roster.friends, ...roster.groups];
     for (const entry of allEntries) {
-      const sessionId = `${entry.channelType}:${entry.channelId}`;
+      const sessionId = channelKey(acc.accountId, entry.channelType, entry.channelId);
       const existing = this.sessions.get(sessionId);
       if (existing) {
         existing.name = entry.name;
@@ -2127,6 +2416,7 @@ export class DSSQQBridgeEngine {
           paused: false,
           templateId: null,
           overrides: {},
+          memberScope: 'all',
           allowedMembers: [],
           blockedMembers: [],
           botMembers: [],
@@ -2174,15 +2464,24 @@ export class DSSQQBridgeEngine {
       overrides?: SessionPreferenceOverrides;
       clearOverrideKeys?: Array<keyof SessionPreferenceOverrides>;
       clearAllOverrides?: boolean;
+      memberScope?: SessionConfig['memberScope'];
       allowedMembers?: string[];
       botMembers?: string[];
       blockedMembers?: string[];
       permissions?: Partial<Pick<SessionConfig['permissions'], 'voice' | 'imagePicker' | 'webSearch'>>;
     },
   ): SessionConfig | null {
-    const sess = this.sessions.get(sessionId);
+    const sess = this.findSession(sessionId);
+    if (sess) sessionId = sess.sessionId;
     if (!sess) return null;
 
+    if (patch.open === false || patch.paused === true || patch.driverId !== undefined ||
+        patch.memberScope || patch.allowedMembers || patch.blockedMembers || patch.permissions ||
+        patch.templateId !== undefined || patch.clearAllOverrides || patch.clearOverrideKeys?.length ||
+        (patch.overrides && ['imageGenEnabled', 'videoGenEnabled', 'offloadCreativeToSubagent', 'participationMode',
+          'dndEnabled', 'dndStart', 'dndEnd', 'voiceReply', 'imageReply'].some(k => k in patch.overrides!))) {
+      this.invalidateSession(sessionId, '会话授权或绑定变更');
+    }
     if (patch.remark !== undefined) sess.remark = patch.remark.trim() || undefined;
     if (patch.groupTag !== undefined) sess.groupTag = patch.groupTag.trim() || undefined;
     if (typeof patch.favorite === 'boolean') sess.favorite = patch.favorite;
@@ -2191,17 +2490,12 @@ export class DSSQQBridgeEngine {
       if (nextDriverId !== sess.driverId) {
         sess.driverId = nextDriverId && this.drivers.has(nextDriverId) ? nextDriverId : undefined;
         // 切换单会话宿主时清理旧绑定，避免把旧宿主 sessionId 错送给新宿主
-        this.hostBindings.delete(sessionId);
-        for (const drv of this.drivers.values()) {
-          drv.setBoundSessionId?.(`${sess.accountId}:${sessionId}`, null);
-        }
+          this.clearHostBinding(sessionId);
       }
     }
     if (typeof patch.open === 'boolean') {
       sess.open = patch.open;
-      if (!patch.open) {
-        this.taskManager.invalidatePending((t) => t.sessionId === sessionId, '群聊已关闭，作废待发作品');
-      }
+      if (!patch.open) this.clearHostBinding(sessionId);
     }
     if (typeof patch.paused === 'boolean') sess.paused = patch.paused;
     if (patch.templateId !== undefined) sess.templateId = patch.templateId;
@@ -2216,7 +2510,9 @@ export class DSSQQBridgeEngine {
         delete sess.overrides[k];
       }
     }
+    if (patch.memberScope === 'all' || patch.memberScope === 'selected') sess.memberScope = patch.memberScope;
     if (patch.allowedMembers) {
+      if (!patch.memberScope && patch.allowedMembers.length > 0) sess.memberScope = 'selected';
       sess.allowedMembers = Array.from(new Set(patch.allowedMembers.filter(Boolean)));
     }
     if (patch.botMembers) {
@@ -2244,7 +2540,7 @@ export class DSSQQBridgeEngine {
     if (!req || req.status !== 'pending') return false;
 
     req.status = 'approved';
-    const sessionId = `group:${req.channelId}`;
+    const sessionId = channelKey(req.accountId, 'group', req.channelId);
     let sess = this.sessions.get(sessionId);
     if (!sess) {
       sess = {
@@ -2257,6 +2553,7 @@ export class DSSQQBridgeEngine {
         paused: false,
         templateId,
         overrides: {},
+        memberScope: 'all',
         allowedMembers: [],
         blockedMembers: [],
         botMembers: [],
@@ -2295,6 +2592,120 @@ export class DSSQQBridgeEngine {
     return true;
   }
 
+  /** 本机与 QQ 使用同一份任务状态。关联编号只用于缩小同一会话内的候选。 */
+  async operateTask(sessionId: string, taskId: string, action: 'stop' | 'cancel' | 'edit' | 'resume', text = '') {
+    const sess = this.findSession(sessionId);
+    const acc = sess && this.accounts.get(sess.accountId);
+    const task = this.taskManager.get(taskId);
+    const fail = (detail: string) => ({ ok: false, detail });
+    if (!task || !sess || !acc || task.sessionId !== sess.sessionId || task.accountId !== acc.accountId ||
+        !this.isVerifiedOwner(acc, sess.channelType, sess.channelId, task.initiatorId)) return fail('未找到本人的原会话任务。');
+    if (task.deliveryStatus !== 'pending' && task.deliveryStatus !== 'paused-ambiguous' &&
+        !(task.deliveryStatus === 'cancelled' && action === 'cancel' && ['submitted', 'running'].includes(task.progress))) {
+      return fail(this.describeDelivery(task));
+    }
+    const queued = this.queuedRequests.get(taskId);
+    if (action === 'stop' || action === 'cancel') {
+      const unstarted = task.progress === 'queued';
+      this.taskManager.cancelTaskById(taskId, action === 'stop' ? '已停止投递' : '已停止投递并处理取消生成请求');
+      if (unstarted) return { ok: true, detail: '已从队列移除，未派发。' };
+      if (action === 'stop') return { ok: true, detail: '已停止投递，生成的作品保留在本机。' };
+      if (task.origin === 'simulation' && task.progress === 'running') {
+        task.progress = 'cancelled';
+        this.taskManager.changed(task);
+        return { ok: true, detail: '模拟生成已取消，不投递。' };
+      }
+      // 只能中断这个任务仍在运行的宿主回合。子代理离开原回合后不可误伤新一轮。
+      const active = this.activeGeneration.get(taskId);
+      const driver = active && this.drivers.get(active.driverId);
+      let requested = false;
+      if (active && this.deliveryAllowed(active) && driver?.capabilities.supportsNativeCancel && driver.cancelSessionTurn) {
+        active.stopped = true;
+        try { requested = await driver.cancelSessionTurn(sess.sessionId); } catch { /* 未收到中断确认 */ }
+      }
+      if (requested) task.progress = 'cancel-requested';
+      task.cancelGenerationDetail = requested
+        ? '已请求中断原宿主回合，工坊是否停止尚未确认。'
+        : '没有可核实的生成端取消通道，作品可能继续生成。';
+      this.taskManager.changed(task);
+      return { ok: true, detail: '已停止投递。' + task.cancelGenerationDetail };
+    }
+    const context = this.deliveryContexts.get(task.taskId);
+    if (!this.globalEnabled || acc.paused || !sess.open || sess.paused || !memberAllowed(sess, task.initiatorId, true) ||
+        (task.origin === 'delegated' && !queued && (!context || !this.deliveryAllowed(context, true)))) {
+      return fail('原许可已失效，不执行操作。');
+    }
+    if (action === 'edit') {
+      const next = text.trim();
+      if (task.progress !== 'queued' || (!queued && task.origin !== 'simulation')) return fail('已提交的请求无法修改。');
+      if (!next || next.length > 2000 || !detectCreativeDelegationIntent(next) ||
+          videoRequest.test(next) !== (task.type === 'video-gen') || stopPosting.test(next) || cancelGeneration.test(next)) {
+        return fail('请填写同一作品类型的完整创作请求。');
+      }
+      if (queued) queued.event.text = next;
+      else task.prompt = next;
+      this.taskManager.changed(task);
+      return { ok: true, detail: '已修改尚未派发的请求，原引用和投递目标保持不变。' };
+    }
+    if (action !== 'resume' || !this.taskManager.resume(task)) return fail('仅可恢复等待选择的候选。');
+    queued?.resume?.();
+    return { ok: true, detail: '已选择继续，发送时还会复核原许可，不自动补发。' };
+  }
+
+  private describeDelivery(t: CreativeTask) {
+    switch (t.deliveryStatus) {
+      case 'accepted': return 'QQ 接口已经接受这条消息，未执行撤回。';
+      case 'failed': return '这条消息发送失败，没有重发。';
+      case 'sending': return '已交给接入端，正在等待回执。';
+      case 'unknown': return '发送结果未确定，不会自动重发。';
+      case 'paused-ambiguous': return '暂停等待选择';
+      case 'cancelled': return '已停止投递。';
+      case 'simulated': return '模拟已完成。';
+      case 'pending': return '待投递';
+    }
+  }
+
+  private async taskCommand(acc: AccountConfig, sess: SessionConfig, event: IncomingMessageEvent) {
+    const [cmd, ref, ...parts] = event.text.trim().split(/\s+/);
+    const tasks = this.taskManager.listTasks().filter(t => t.accountId === acc.accountId && t.sessionId === sess.sessionId &&
+      t.initiatorId === event.senderId && (!event.quotedMessage || event.quotedMessage.messageId === t.replyToEventId));
+    if (cmd === '/tasks') {
+      const progress = { queued: '排队中', submitted: '已交宿主', running: '生成中', completed: '已完成',
+        failed: '未生成', cancelled: '已取消', 'cancel-requested': '请求中断，待核实' };
+      return tasks.slice(0, 10).map(t => t.taskId.slice(-8) + ' ' + (t.type === 'video-gen' ? '视频' : '图片') +
+        ' · ' + progress[t.progress] + ' · ' + this.describeDelivery(t)).join('\n') || '本会话暂无本人的创作任务。';
+    }
+    const selected = tasks.filter(t => ref && (t.taskId === ref || t.taskId.slice(-8) === ref));
+    if (selected.length !== 1) return '请用 /tasks 查询，再指定原会话内唯一的作品编号。';
+    const action = cmd === '/cancel' ? 'cancel' : cmd === '/edit' ? 'edit' : cmd === '/resume' ? 'resume' : 'stop';
+    return (await this.operateTask(sess.sessionId, selected[0].taskId, action, parts.join(' '))).detail;
+  }
+
+  private async stopDelivery(acc: AccountConfig, sess: SessionConfig, event: IncomingMessageEvent): Promise<string> {
+    const sessionId = sess.sessionId;
+    const result = this.taskManager.stopByOwnerInSession({
+      accountId: acc.accountId, sessionId, initiatorId: event.senderId,
+      quoteEventId: event.quotedMessage?.messageId,
+      typeHint: /视频/.test(event.text) ? 'video-gen' : /图|画/.test(event.text) ? 'image-gen' : undefined,
+    });
+    if (result.outcome === 'cancelled-one') {
+      const task = result.affected[0];
+      if (task.progress === 'cancelled') return '已拦下未派发的创作请求。';
+      if (cancelGeneration.test(event.text)) return (await this.operateTask(sessionId, task.taskId, 'cancel')).detail;
+      return '已停止这件作品的投递，生成的作品保留在本机。';
+    }
+    if (result.outcome === 'paused-multiple') return '已暂停 ' + result.affected.length +
+      ' 件候选。请引用具体请求，或用 /tasks 查询后指定作品。其他候选需明确恢复。';
+    if (result.outcome === 'handed-off') return this.describeDelivery(result.affected[0]);
+    if (event.quotedMessage) return '没有找到这条引用对应的待发作品。';
+    const active = [...this.deliveryContexts.values()].find(c => c.sessionId === sessionId && !c.task);
+    if (!active || active.initiatorId !== event.senderId) return '没有找到本人的待投递任务。';
+    active.stopped = true;
+    const driver = this.drivers.get(sess.driverId || acc.driverId);
+    const cancelled = await driver?.cancelSessionTurn?.(sessionId);
+    return cancelled ? '已向宿主发送中断信号。' : '已停止本轮未交出的回复。';
+  }
+
   cancelTask(taskId: string): CreativeTask | null {
     const res = this.taskManager.cancelTaskById(taskId);
     this.emit('state', this.getSnapshot());
@@ -2317,21 +2728,39 @@ export class DSSQQBridgeEngine {
 
   async ingestMessage(event: IncomingMessageEvent): Promise<{ accepted: boolean; tag: StreamDecisionTag; detail: string }> {
     const acc = this.accounts.get(event.accountId);
+    if (event.adapterKind === 'sandbox' && acc?.adapterKind !== 'sandbox')
+      return { accepted: false, tag: '未开放跳过', detail: '预演消息不能进入真实账号' };
     if (!acc) return { accepted: false, tag: '未开放跳过', detail: '未知机器人账号' };
 
-    const sessionId = `${event.channelType}:${event.channelId}`;
+    const sessionId = channelKey(acc.accountId, event.channelType, event.channelId);
 
     // 0. 过滤离线补推与回声去重
     if (event.isBackfill || event.senderId === acc.botSelfId) {
       return { accepted: false, tag: '未开放跳过', detail: '已忽略离线补推或机器人自身回声' };
     }
-    const dedupKey = `${event.accountId}:${sessionId}:${event.eventId}`;
+    const dedupKey = sessionId + ":" + event.eventId;
     const prevSeen = this.seenEvents.get(dedupKey);
     if (prevSeen && Date.now() - prevSeen < 86_400_000) {
       return { accepted: false, tag: '未开放跳过', detail: '24 小时内重复事件已去重' };
     }
     this.seenEvents.set(dedupKey, Date.now());
-    this.persistDedupeReceipts();
+    if (!this.persistDedupeReceipts()) {
+      this.seenEvents.delete(dedupKey);
+      return { accepted: false, tag: '未开放跳过', detail: '无法登记入站消息，已停止处理' };
+    }
+    if (this.isWithdrawn(sessionId, event.eventId)) {
+      return { accepted: false, tag: '未开放跳过', detail: '消息已被撤回' };
+    }
+    if (event.quotedMessage) {
+      const q = event.quotedMessage;
+      const previous = this.recentGroupContext.get(sessionId)?.find(m => m.eventId === q.messageId);
+      const verified = q.channelId === event.channelId && q.senderId && q.messageId &&
+        (!q.accountId || q.accountId === acc.accountId) && (!q.channelType || q.channelType === event.channelType) &&
+        !this.isWithdrawn(sessionId, q.messageId) && (!previous || previous.senderId === q.senderId) &&
+        (acc.adapterKind === 'sandbox' || !!previous || (q.accountId === acc.accountId && q.channelType === event.channelType));
+      event = { ...event, quoteRequested: true, repliesToBot: !!verified && q.senderId === acc.botSelfId,
+        quotedMessage: verified ? { ...q, text: previous?.text ?? q.text, senderName: previous?.senderName ?? q.senderName } : undefined };
+    }
 
     // 1. 全局总开关（急停）拦截
     if (!this.globalEnabled || acc.paused) {
@@ -2363,6 +2792,7 @@ export class DSSQQBridgeEngine {
       const challenge = this.bindChallenges.get(trimmed);
       if (challenge && challenge.accountId === acc.accountId && !challenge.used && challenge.expiresAt > Date.now()) {
         challenge.used = true;
+        if (acc.ownerBindings.private !== event.senderId) this.invalidateAccount(acc.accountId, '本人绑定变更');
         acc.ownerBindings.private = event.senderId;
         this.pushStream({
           accountId: acc.accountId,
@@ -2374,7 +2804,7 @@ export class DSSQQBridgeEngine {
           tag: '本人绑定核验',
           detail: `绑定码核验通过，已将 ${event.senderId} 设为本账号私聊本人`,
         });
-        await this.deliverOutbound(acc, sessionId, event.channelType, event.channelId, `身份核验成功！已将你绑定为「${acc.botDisplayName}」的本人账号。`, '本人绑定核验');
+        await this.deliverOutbound(acc, sessionId, event.channelType, event.channelId, `身份核验成功！已将你绑定为「${acc.botDisplayName}」的本人账号。`, '本人绑定核验', undefined, { replyToEventId: event.eventId });
         this.emit('state', this.getSnapshot());
         return { accepted: true, tag: '本人绑定核验', detail: '本人身份绑定成功' };
       }
@@ -2393,6 +2823,7 @@ export class DSSQQBridgeEngine {
         paused: false,
         templateId: null,
         overrides: {},
+        memberScope: 'all',
         allowedMembers: [],
         blockedMembers: [],
         botMembers: [],
@@ -2409,12 +2840,21 @@ export class DSSQQBridgeEngine {
 
     const isOwner = this.isVerifiedOwner(acc, event.channelType, event.channelId, event.senderId);
 
-    // 缓存本会话最近收到的图片/表情包来源，方便 Agent 调用 qq_collect_sticker 收藏
-    if (event.mediaType === 'image' && (event.mediaUrl || event.mediaFile)) {
-      const list = this.recentSessionImages.get(sessionId) ?? [];
-      list.push({ url: event.mediaUrl, file: event.mediaFile, timestamp: event.timestamp });
-      if (list.length > 10) list.shift();
-      this.recentSessionImages.set(sessionId, list);
+    if (event.quotedMessage && event.quotedMessage.senderId !== acc.botSelfId &&
+        !memberAllowed(sess, event.quotedMessage.senderId, this.isVerifiedOwner(acc, sess.channelType, sess.channelId, event.quotedMessage.senderId))) {
+      event = { ...event, quotedMessage: undefined, repliesToBot: false };
+    }
+    if (event.mentionsOtherUser && !event.mentionsBot && !event.repliesToBot) {
+      return this.skipWithReason(acc, sessionId, event, '未点名跳过', 'ADDRESSED_PEER', '明确点名了其他成员或机器人');
+    }
+    const emptyReference = event.quotedMessage && detectCreativeDelegationIntent(event.text) &&
+      !(this.recentGroupContext.get(sessionId)?.find(m => m.eventId === event.quotedMessage?.messageId)?.originalText ?? event.quotedMessage.text).trim();
+    if (event.quoteRequested && (!event.quotedMessage || emptyReference) && (detectCreativeDelegationIntent(event.text) ||
+        stopPosting.test(event.text) || cancelGeneration.test(event.text) || /^\/(?:stop|中断|cancel|edit|resume)\b/i.test(event.text))) {
+      const detail = '未核实原会话引用，请在这里重新发送原文或指定任务编号。';
+      if (sess.open && !sess.paused && memberAllowed(sess, event.senderId, isOwner))
+        await this.deliverOutbound(acc, sessionId, event.channelType, event.channelId, detail, '未点名跳过', undefined, { replyToEventId: event.eventId });
+      return { accepted: false, tag: '未点名跳过', detail };
     }
 
     // 2.5 仅限已核实本人可用的斜杠命令（/new /status /stop /bind /close /isbot /notbot /help）
@@ -2428,7 +2868,7 @@ export class DSSQQBridgeEngine {
     // 3. 群内快捷申请放行（仅已核实本人 + @机器人 + 指令，走桌面审批不直接开放）
     if (event.channelType === 'group' && isOwner && event.mentionsBot && /申请开放本群|将此群添加至白名单/.test(event.text)) {
       if (sess.open) {
-        await this.deliverOutbound(acc, sessionId, 'group', event.channelId, '这个群已经处于开放状态啦，无需重复申请。', '群放行申请');
+        await this.deliverOutbound(acc, sessionId, 'group', event.channelId, '这个群已经处于开放状态啦，无需重复申请。', '群放行申请', undefined, { replyToEventId: event.eventId });
         return { accepted: true, tag: '群放行申请', detail: '该群已开放' };
       }
       const req: PendingGroupApproval = {
@@ -2457,61 +2897,42 @@ export class DSSQQBridgeEngine {
         'group',
         event.channelId,
         '已收到你的开放申请，请在电脑端「QQ桥接 → 概览/会话」点击同意并选择模板。',
-        '群放行申请',
+        '群放行申请', undefined, { replyToEventId: event.eventId },
       );
       this.emit('state', this.getSnapshot());
       return { accepted: true, tag: '群放行申请', detail: '已发送至桌面审批' };
     }
 
+    const effectiveDriverId = sess.driverId || acc.driverId;
+    const driver = this.drivers.get(effectiveDriverId) ?? this.drivers.get(acc.driverId)!;
+    const resolved = resolveSessionPreferences(acc, sess, driver.capabilities);
+    const mayRespond = sess.open && !sess.paused && memberAllowed(sess, event.senderId, isOwner) &&
+      resolved.participationMode.effectiveValue !== 'silent' &&
+      !(resolved.dndEnabled.effectiveValue && this.isInDndWindow(resolved.dndStart.effectiveValue, resolved.dndEnd.effectiveValue));
+
     // 4. 本人叫停投递与在途生成（最高优先级，优先于合并、限频、静默与免打扰）
-    if (isOwner && /别发了|停停停|不要发了|取消投递|别发这个/.test(event.text)) {
-      const typeHint = /视频/.test(event.text) ? 'video-gen' : /图|画/.test(event.text) ? 'image-gen' : undefined;
-      const stopRes = this.taskManager.stopByOwnerInSession({
-        accountId: acc.accountId,
-        sessionId,
-        initiatorId: event.senderId,
-        typeHint,
-      });
-      const drv = this.drivers.get(acc.driverId);
-      const cancelledHostTurn = drv?.cancelSessionTurn
-        ? await drv.cancelSessionTurn(`${acc.accountId}:${sessionId}`)
-        : false;
-      this.pushStream({
-        accountId: acc.accountId,
-        sessionId,
-        direction: 'in',
-        senderId: event.senderId,
-        senderName: event.senderName,
-        text: event.text,
-        tag: '本人叫停投递',
-        detail:
-          stopRes.outcome === 'cancelled-one'
-            ? `已立即撤销 ${stopRes.affected[0].taskId} 的投递许可${cancelledHostTurn ? '并中断宿主在途生成' : ''}`
-            : stopRes.outcome === 'paused-multiple'
-              ? `命中 ${stopRes.affected.length} 件待发作品，已全部暂停等待确认`
-              : cancelledHostTurn
-                ? '已向宿主发送中断信号，停止当前在途回合'
-                : '当前会话无待发作品',
-      });
-      const replyMsg =
-        stopRes.outcome === 'cancelled-one'
-          ? `明白，已经停掉「${stopRes.affected[0].taskId}」的投递，成品会留在本机不会发出来。`
-          : stopRes.outcome === 'paused-multiple'
-            ? `当前会话有 ${stopRes.affected.length} 件待发作品，我先全部暂停投递了，请在本机确认要取消哪一件。`
-            : cancelledHostTurn
-              ? '明白，已经帮你在宿主端中断了当前正在生成的回合。'
-              : `当前会话没有待发送的作品哦。`;
-      await this.deliverOutbound(acc, sessionId, event.channelType, event.channelId, replyMsg, '本人叫停投递');
+    if (/^\/(?:tasks|edit|cancel|resume|hold)(?:\s|$)/.test(event.text.trim())) {
+      if (!isOwner || !sess.open || sess.paused || !memberAllowed(sess, event.senderId, true)) {
+        return this.skipWithReason(acc, sessionId, event, '非本人命令拦截', 'TASK_NOT_OWNER', '仅限原会话已核实本人');
+      }
+      if (!mayRespond && !/^\/(?:cancel|hold)(?:\s|$)/.test(event.text.trim()))
+        return this.skipWithReason(acc, sessionId, event, '免打扰拦截', 'TASK_SILENT', '静默期间只处理叫停');
+      const detail = await this.taskCommand(acc, sess, event);
+      if (mayRespond) await this.deliverOutbound(acc, sessionId, event.channelType, event.channelId, detail, '本人命令执行', undefined, { replyToEventId: event.eventId });
+      return { accepted: true, tag: '本人命令执行', detail };
+    }
+    if (isOwner && (stopPosting.test(event.text) || cancelGeneration.test(event.text))) {
+      const replyMsg = await this.stopDelivery(acc, sess, event);
+      this.pushStream({ accountId: acc.accountId, sessionId, direction: 'in', senderId: event.senderId,
+        senderName: event.senderName, text: event.text, tag: '本人叫停投递', detail: replyMsg });
+      if (mayRespond) {
+        await this.deliverOutbound(acc, sessionId, event.channelType, event.channelId, replyMsg, '本人叫停投递', undefined, { replyToEventId: event.eventId });
+      }
       return { accepted: true, tag: '本人叫停投递', detail: replyMsg };
     }
 
     // 5. 会话开放、屏蔽名单与仅选定成员（白名单）检查
-    const notInAllowList =
-      sess.channelType === 'group' &&
-      sess.allowedMembers.length > 0 &&
-      !isOwner &&
-      !sess.allowedMembers.includes(event.senderId);
-    if (!sess.open || sess.paused || sess.blockedMembers.includes(event.senderId) || notInAllowList) {
+    if (!sess.open || sess.paused || !memberAllowed(sess, event.senderId, isOwner)) {
       const detail = !sess.open
         ? '会话未开放'
         : sess.paused
@@ -2540,10 +2961,12 @@ export class DSSQQBridgeEngine {
       return { accepted: false, tag: '未开放跳过', detail };
     }
 
-    const effectiveDriverId = sess.driverId || acc.driverId;
-    const driver = this.drivers.get(effectiveDriverId) ?? this.drivers.get(acc.driverId)!;
-    const resolved = resolveSessionPreferences(acc, sess, driver.capabilities);
-
+    if (event.mediaType === 'image' && (event.mediaUrl || event.mediaFile)) {
+      const list = this.recentSessionImages.get(sessionId) ?? [];
+      list.push({ eventId: event.eventId, url: event.mediaUrl, file: event.mediaFile, timestamp: event.timestamp });
+      if (list.length > 10) list.shift();
+      this.recentSessionImages.set(sessionId, list);
+    }
     // 5b. 将开放群聊里的公开消息（含语音转写与图片描述）收入本群近期短期上下文，避免 Agent 听不到刚才群友的话或语音
     // 严格过滤机器人/Agent 自己发出的消息，避免在上下文里复读「你(刚才说)」
     if (event.channelType === 'group' && event.senderId !== acc.botSelfId) {
@@ -2552,10 +2975,14 @@ export class DSSQQBridgeEngine {
         const who = isOwner ? acc.ownerDisplayName?.trim() || '用户本人' : event.senderName;
         this.recordGroupContext(sessionId, {
           eventId: event.eventId,
+          senderId: event.senderId,
+          topic: topicKey(event.text, resolved),
+          originalText: event.text,
+          quoted: Boolean(event.quoteRequested || event.quotedMessage || detectCreativeDelegationIntent(event.text)),
           senderName: who,
           text: ctxText,
           timestamp: event.timestamp,
-          isBot: false,
+          isBot: !!event.senderIsBotHint || sess.botMembers.includes(event.senderId),
         });
       }
     }
@@ -2596,6 +3023,17 @@ export class DSSQQBridgeEngine {
       }
     }
 
+    const standalone = !!event.quoteRequested || detectCreativeDelegationIntent(event.text);
+    const topic = topicKey(event.text, resolved);
+    // 一旦换人、换话题或出现独立引用，上一批普通短句立即封口。
+    for (const [key, prior] of this.mergeBuffers) {
+      if (prior.sessionId !== sessionId || (!standalone && prior.senderId === event.senderId &&
+          topicKey(prior.events[0].text, resolved) === topic)) continue;
+      if (prior.timer) clearTimeout(prior.timer);
+      this.mergeBuffers.delete(key);
+      void this.executeTurn(acc, sess, driver, resolved, prior.events,
+        this.isVerifiedOwner(acc, sess.channelType, sess.channelId, prior.senderId), prior.isNatural);
+    }
     const triggerCheck = this.checkTrigger(event, acc, sess, resolved, isOwner);
     let triggeredByNatural = false;
     let naturalTopicHit = false;
@@ -2620,9 +3058,12 @@ export class DSSQQBridgeEngine {
       ) {
         // 若当前本群已在自然参与静音防抖中，把新来的一句并入同一波，并顺延防抖等待（上限 15 秒）
         const activeWave = this.naturalDebounceWaves.get(sessionId);
-        if (activeWave && !(resolved.naturalAvoidPeerChat.effectiveValue && (event.mentionsOtherUser || event.repliesToOtherUser))) {
+        if (activeWave && (standalone || topicKey(activeWave.events[0].text, resolved) !== topic)) {
+          clearTimeout(activeWave.timer);
+          this.naturalDebounceWaves.delete(sessionId);
+        } else if (activeWave && !(resolved.naturalAvoidPeerChat.effectiveValue && (event.mentionsOtherUser || event.repliesToOtherUser))) {
           activeWave.events.push(event);
-          activeWave.isOwner = activeWave.isOwner || isOwner;
+          activeWave.isOwner = activeWave.isOwner && isOwner;
           clearTimeout(activeWave.timer);
           const debounceMs = Math.round(resolved.naturalDebounceSec.effectiveValue * 1000 * this.pacingTimeScale);
           const maxRemain = Math.max(200, Math.round(15_000 * this.pacingTimeScale) - (Date.now() - activeWave.firstAt));
@@ -2701,7 +3142,7 @@ export class DSSQQBridgeEngine {
     }
 
     // 9c. 自然参与静音防抖（等大家聊完一小波停顿 4~6 秒后再统一看完整语境插话）
-    if (triggeredByNatural && !naturalInHotWindow && resolved.naturalDebounceSec.effectiveValue > 0) {
+    if (!standalone && triggeredByNatural && !naturalInHotWindow && resolved.naturalDebounceSec.effectiveValue > 0) {
       const debounceMs = Math.round(resolved.naturalDebounceSec.effectiveValue * 1000 * this.pacingTimeScale);
       if (debounceMs > 0) {
         const wave = {
@@ -2741,6 +3182,7 @@ export class DSSQQBridgeEngine {
         sessionId,
         senderId: event.senderId,
         firstTimestamp: event.timestamp,
+        isNatural: triggeredByNatural,
         events: [],
         timer: null,
       };
@@ -2752,7 +3194,7 @@ export class DSSQQBridgeEngine {
     const pacingDecision = this.pacing.computeWait({
       sessionId,
       event,
-      waitMode: resolved.waitMode.effectiveValue,
+      waitMode: standalone ? 'immediate' : resolved.waitMode.effectiveValue,
       baseWaitSec: resolved.baseWaitSec.effectiveValue,
       incompleteExtraWaitSec: resolved.incompleteExtraWaitSec.effectiveValue,
       maxMergeWaitSec: resolved.maxMergeWaitSec.effectiveValue,
@@ -2811,9 +3253,41 @@ export class DSSQQBridgeEngine {
     isOwner: boolean,
     isNaturalChimeIn = false,
   ): Promise<void> {
-    return this.enqueueSessionTurn(sess.sessionId, () =>
-      this.runSessionTurnSerialized(acc, sess, driver, resolved, events, isOwner, isNaturalChimeIn),
-    );
+    const revision = this.sessionRevision.get(sess.sessionId) ?? 0;
+    const original = events[0];
+    const video = videoRequest.test(original.text);
+    const eligible = events.length === 1 && isOwner && !isNaturalChimeIn &&
+      detectCreativeDelegationIntent(original.text) && resolved.offloadCreativeToSubagent.effectiveValue &&
+      (video ? resolved.videoGenEnabled.effectiveValue : resolved.imageGenEnabled.effectiveValue) &&
+      acc.adapterKind !== 'sandbox' && (driver === this.dshConnectorDriver || driver === this.codexRealDriver);
+    const task = eligible ? this.taskManager.registerDelegated({
+      accountId: acc.accountId, sessionId: sess.sessionId, channelType: sess.channelType, channelId: sess.channelId,
+      initiatorId: original.senderId, type: video ? 'video-gen' : 'image-gen', replyToEventId: original.eventId,
+      quoteEventId: original.quotedMessage?.messageId, sourceEventIds: original.quotedMessage ?
+        [original.eventId, original.quotedMessage.messageId] : [original.eventId],
+    }) : undefined;
+    if (task) this.queuedRequests.set(task.taskId, { event: original });
+    const dispatch = (): Promise<void> => this.enqueueSessionTurn(sess.sessionId, async () => {
+      if (task && task.deliveryStatus !== 'pending') {
+        const pending = this.queuedRequests.get(task.taskId);
+        if (pending && task.deliveryStatus === 'paused-ambiguous') pending.resume = () => void dispatch();
+        return;
+      }
+      if ((this.sessionRevision.get(sess.sessionId) ?? 0) !== revision) return;
+      const valid = events.filter(e => !this.isWithdrawn(sess.sessionId, e.eventId) &&
+        !(e.quotedMessage && this.isWithdrawn(sess.sessionId, e.quotedMessage.messageId)));
+      if (!valid.length) return;
+      const owner = isOwner && valid.every(e => e.senderId === valid[0].senderId &&
+        this.isVerifiedOwner(acc, sess.channelType, sess.channelId, e.senderId));
+      if (task && !owner) return;
+      await this.runSessionTurnSerialized(acc, sess, driver, resolved, valid, owner, isNaturalChimeIn, task);
+    }).finally(() => {
+      if (!task || task.progress !== 'queued') return;
+      const pending = this.queuedRequests.get(task.taskId);
+      if (pending && task.deliveryStatus === 'paused-ambiguous') pending.resume = () => void dispatch();
+      else this.taskManager.cancelTaskById(task.taskId, '派发前核验未通过');
+    });
+    return dispatch();
   }
 
   private async runSessionTurnSerialized(
@@ -2824,17 +3298,42 @@ export class DSSQQBridgeEngine {
     events: IncomingMessageEvent[],
     isOwner: boolean,
     isNaturalChimeIn = false,
+    task?: CreativeTask,
   ): Promise<void> {
     if (!this.globalEnabled || acc.paused || !sess.open || sess.paused) return;
 
     const lastEvent = events[events.length - 1];
     const startMs = Date.now();
-    const sessionKey = `${acc.accountId}:${sess.sessionId}`;
+    const sessionKey = sess.sessionId;
     const existingBinding = this.hostBindings.get(sess.sessionId);
     if (existingBinding?.hostSessionId && driver.setBoundSessionId && !driver.getBoundSessionId?.(sessionKey)) {
       driver.setBoundSessionId(sessionKey, existingBinding.hostSessionId);
     }
-    await driver.ensureSession(sessionKey, acc.soulId, acc.workspaceDir || undefined);
+    const revision = this.sessionRevision.get(sessionKey) ?? 0;
+    const { hostSessionId } = await driver.ensureSession(sessionKey, acc.soulId, acc.workspaceDir || undefined);
+    if (task && task.deliveryStatus !== 'pending') return;
+    if (this.isHostBoundElsewhere(sessionKey, driver.id, hostSessionId)) {
+      driver.setBoundSessionId?.(sessionKey, null);
+      this.pushDiagnostic({ accountId: acc.accountId, sessionId: sessionKey, stage: 'host', outcome: 'blocked',
+        reasonCode: 'HOST_SESSION_CONFLICT', summary: '宿主会话已被其他账号或通道占用，未发送上下文' });
+      return;
+    }
+    const deliveryId = 'turn_' + crypto.randomUUID();
+    const ctx: DeliveryContext = {
+      outputDir: path.join(this.outputRoot, deliveryId),
+      sessionId: sessionKey, revision, driverId: driver.id, hostSessionId, botSelfId: acc.botSelfId,
+      isOwner, initiatorId: lastEvent.senderId, replyToEventId: lastEvent.eventId,
+      sourceEventIds: events.flatMap(e => e.quotedMessage ? [e.eventId, e.quotedMessage.messageId] : [e.eventId]),
+    };
+    if (!this.deliveryAllowed(ctx)) return;
+
+    // 在交给宿主前占用绑定，防止另一账号的并发首轮拿到同一个远端会话。
+    if (hostSessionId && !existingBinding?.hostSessionId) {
+      this.hostBindings.set(sessionKey, { sessionId: sessionKey, accountId: acc.accountId,
+        driverId: driver.id, hostSessionId, isolated: true, boundAt: Date.now(),
+        lastTurnAt: null, turnCount: 0, status: 'bound' });
+      this.persistState();
+    }
 
     // 附件透传与大小校验（单文件上限 16 MiB）：即使未开启自动转写，也绝不把语音/图片消息变成空字符串丢给宿主
     const maxMediaMb = 16;
@@ -2873,15 +3372,19 @@ export class DSSQQBridgeEngine {
     });
 
     // 核验引用是否来自同群（含被引用纯图的本地缓存路径）
+    const directCreative = detectCreativeDelegationIntent(lastEvent.text);
+    // 创作引用只使用经确认的一条文字，不能把图片描述、转写路径或上下文当作授权。
+    const quoteSource = lastEvent.quotedMessage && this.recentGroupContext.get(sessionKey)?.find(
+      item => item.eventId === lastEvent.quotedMessage?.messageId);
     const quoted = lastEvent.quotedMessage
       ? {
           messageId: lastEvent.quotedMessage.messageId,
           senderName: lastEvent.quotedMessage.senderName,
-          text: lastEvent.quotedMessage.text,
+          text: directCreative ? quoteSource?.originalText ?? lastEvent.quotedMessage.text : lastEvent.quotedMessage.text,
           verifiedSameGroup: lastEvent.quotedMessage.channelId === sess.channelId,
-          mediaLocalPath: lastEvent.quotedMessage.mediaLocalPath,
-          mediaMimeType: lastEvent.quotedMessage.mediaMimeType,
-          mediaUrl: lastEvent.quotedMessage.mediaUrl,
+          mediaLocalPath: directCreative ? undefined : lastEvent.quotedMessage.mediaLocalPath,
+          mediaMimeType: directCreative ? undefined : lastEvent.quotedMessage.mediaMimeType,
+          mediaUrl: directCreative ? undefined : lastEvent.quotedMessage.mediaUrl,
         }
       : undefined;
     if (quoted?.verifiedSameGroup && resolved.visionAutoUnderstand.effectiveValue && (quoted.mediaLocalPath || quoted.mediaUrl)) {
@@ -2893,21 +3396,28 @@ export class DSSQQBridgeEngine {
     }
 
     const canUseFeature = (aud: 'owner-only' | 'selected' | 'allowed-members') =>
-      aud === 'owner-only' ? isOwner : true;
+      isOwner || aud === 'allowed-members' || (aud === 'selected' && sess.allowedMembers.includes(lastEvent.senderId));
 
     let firstQuotedSent = false;
     let streamedStepCount = 0;
+    let outboundFailed = false;
     let intermediateChain = Promise.resolve();
     const turnExtractedMedia: Array<{ kind: 'voice' | 'image'; localPath: string }> = [];
 
     // 整理本群近期公开上下文（排除本轮正在处理的这几条，且严格过滤 Agent/机器人自己说过的话，最多保留最近 8 条）
     const currentEventIds = new Set(events.map((e) => e.eventId));
+    const topic = topicKey(lastEvent.text, resolved);
     const recentContext =
-      sess.channelType === 'group'
+      sess.channelType === 'group' && !directCreative && !lastEvent.quoteRequested
         ? (this.recentGroupContext.get(sess.sessionId) ?? [])
-            .filter((item) => !item.isBot && (!item.eventId || !currentEventIds.has(item.eventId)))
+            .filter(item => !item.isBot && !item.quoted && item.topic === topic && !currentEventIds.has(item.eventId) &&
+              item.timestamp <= lastEvent.timestamp && lastEvent.timestamp - item.timestamp <= 600_000 &&
+              (item.senderId === lastEvent.senderId || (isNaturalChimeIn && (!!topic || (!!item.senderName && lastEvent.text.includes(item.senderName))))))
             .slice(-8)
-            .map(({ senderName, text, timestamp, isBot }) => ({ senderName, text, timestamp, isBot }))
+            .map(({ senderName, text, timestamp, isBot, eventId }) => {
+              if (eventId) ctx.sourceEventIds.push(eventId);
+              return { senderName, text, timestamp, isBot };
+            })
         : undefined;
 
     const isSilentMarker = (txt: string) => /^[\s\[【]*(?:保持安静|SILENT|NO_REPLY)[\]】\s。！!.]*$/i.test(txt.trim());
@@ -2922,14 +3432,29 @@ export class DSSQQBridgeEngine {
       return txt.trim().length <= 120;
     };
 
-    const combinedUserText = normalizedMessages.map((m) => m.text).join('\n');
-    const creativeSubagentHint =
-      resolved.offloadCreativeToSubagent.effectiveValue && detectCreativeDelegationIntent(combinedUserText)
-        ? formatCreativeSubagentDirective(sess.sessionId)
-        : undefined;
+    const combinedUserText = events.map(e => e.text).join('\n');
+    const isCreative = detectCreativeDelegationIntent(combinedUserText);
+    const isVideo = /视频|短片/.test(combinedUserText);
+    if (task && !this.taskManager.submit(task)) return;
+    ctx.backgroundOnly = isCreative && resolved.offloadCreativeToSubagent.effectiveValue;
+    if (task && !this.persistDedupeReceipts()) {
+      this.taskManager.cancelTaskById(task.taskId, '无法登记后台作业，未派发');
+      this.pushDiagnostic({ accountId: acc.accountId, sessionId: sessionKey, stage: 'task',
+        outcome: 'failed', reasonCode: 'TASK_NOT_REGISTERED', summary: '任务登记失败，未交给宿主' });
+      return;
+    }
+    this.deliveryContexts.set(deliveryId, ctx);
+    if (task) {
+      this.deliveryContexts.set(task.taskId, { ...ctx, task, outputDir: path.join(this.outputRoot, task.taskId) });
+      this.activeGeneration.set(task.taskId, ctx);
+    }
+    const workflow = isVideo ? acc.capabilities.approvedVideoWorkflow : acc.capabilities.approvedImageWorkflow;
+    const creativeSubagentHint = task ? formatCreativeSubagentDirective(sessionKey, task.taskId) +
+      '\n本次仅可使用已授权工作流 ' + JSON.stringify(workflow) + '。如不可用请报告失败，不更换其他工作流。'
+      : ctx.backgroundOnly ? '本轮未取得后台创作许可，只回复文字，不生成或发送作品。' : undefined;
 
     const turnResult = await driver.runTurn({
-      sessionKey: `${acc.accountId}:${sess.sessionId}`,
+      sessionKey, deliveryId,
       channelType: sess.channelType,
       channelId: sess.channelId,
       channelName: sess.name,
@@ -2972,6 +3497,7 @@ export class DSSQQBridgeEngine {
       soulId: acc.soulId ?? undefined,
       allowIntermediateSteps: resolved.multiStepReply.effectiveValue,
       onIntermediateStep: (transitionText) => {
+        if (!this.deliveryAllowed(ctx)) return;
         if (!transitionText.trim()) return;
         if (isSilentMarker(transitionText)) return;
         const parsed = this.extractAndStripLocalMediaLinks(transitionText);
@@ -2992,7 +3518,8 @@ export class DSSQQBridgeEngine {
         const shouldQuote = !firstQuotedSent;
         firstQuotedSent = true;
         intermediateChain = intermediateChain.then(async () => {
-          await this.deliverOutbound(
+          if (outboundFailed || !this.deliveryAllowed(ctx)) return;
+          const sent = await this.deliverOutbound(
             acc,
             sess.sessionId,
             sess.channelType,
@@ -3007,13 +3534,24 @@ export class DSSQQBridgeEngine {
                   atUserId: resolved.atSender.effectiveValue && sess.channelType === 'group' ? lastEvent.senderId : undefined,
                 }
               : { replyToEventId: lastEvent.eventId },
+            ctx,
           );
+          if (!sent.accepted && acc.adapterKind !== 'sandbox') outboundFailed = true;
         });
       },
-    });
+    }).catch(() => ({ status: 'failed' as const, turnId: deliveryId, error: '宿主未完成本轮' } as import('../types/protocol.js').HostTurnResult))
+      .finally(() => {
+        this.deliveryContexts.delete(deliveryId);
+        if (task) this.activeGeneration.delete(task.taskId);
+      });
 
     // 确保所有流式过渡句都按顺序发完，再发最终段
     await intermediateChain;
+    if (task && turnResult.status !== 'completed' && task.deliveryStatus === 'pending') {
+      task.progress = turnResult.status === 'failed' ? 'failed' : 'cancelled';
+      this.taskManager.cancelTaskById(task.taskId, '派发未完成');
+    }
+    if (!this.deliveryAllowed(ctx) || outboundFailed || (task && task.deliveryStatus !== 'pending')) return;
 
     // 同步本轮后驱动实际分配或续聊的真实 hostSessionId 并持久化
     const actualHostSessionId = driver.getBoundSessionId?.(sessionKey) ?? existingBinding?.hostSessionId ?? null;
@@ -3076,8 +3614,13 @@ export class DSSQQBridgeEngine {
     for (const m of turnExtractedMedia) {
       autoMediaCandidates.push(m);
     }
+    // 仅允许同一回合、同类唯一且明确的作品。多版本须经工具指明，不能逐份补发。
+    const candidates = autoMediaCandidates.filter(item => path.relative(ctx.outputDir, path.dirname(item.localPath)) === '');
     const seenAutoPaths = new Set<string>();
-    for (const item of autoMediaCandidates) {
+    for (const item of candidates) {
+      if (candidates.some(other => other.kind === item.kind && path.resolve(other.localPath) !== path.resolve(item.localPath))) continue;
+      if (!this.deliveryAllowed(ctx)) return;
+      if (ctx.backgroundOnly && item.kind === 'image') continue;
       const normKey = path.resolve(item.localPath).toLowerCase();
       if (seenAutoPaths.has(normKey)) continue;
       seenAutoPaths.add(normKey);
@@ -3106,15 +3649,16 @@ export class DSSQQBridgeEngine {
         sessionId: sess.sessionId,
         kind: item.kind,
         filePath: item.localPath,
-      });
+      }, ctx);
       this.pushDiagnostic({
         accountId: acc.accountId,
         sessionId: sess.sessionId,
         stage: 'delivery',
-        outcome: resAuto.ok ? 'delivered' : 'failed',
+        outcome: resAuto.ok ? 'delivered' : resAuto.status === 'unknown' ? 'unknown' : 'failed',
         reasonCode: resAuto.ok ? 'AUTO_MEDIA_FALLBACK_SENT' : 'AUTO_MEDIA_FALLBACK_FAILED',
         summary: `自动闭环兜底发送${item.kind === 'voice' ? '语音条' : '图片'}：${resAuto.detail}`,
       });
+      if (resAuto.status === 'unknown') return;
     }
 
     // 2. 再决定是否发送文字回复：若本轮已发出语音条且正文是重复短句，按 voiceWithText 策略自动去重不重发
@@ -3151,7 +3695,8 @@ export class DSSQQBridgeEngine {
             const gapMs = useLightAmbientStyle ? 850 : 1500;
             await new Promise((r) => setTimeout(r, Math.round(gapMs * this.pacingTimeScale)));
           }
-          await this.deliverOutbound(
+          if (!this.deliveryAllowed(ctx)) return;
+          const sent = await this.deliverOutbound(
             acc,
             sess.sessionId,
             sess.channelType,
@@ -3166,7 +3711,9 @@ export class DSSQQBridgeEngine {
                   atUserId: resolved.atSender.effectiveValue && sess.channelType === 'group' ? lastEvent.senderId : undefined,
                 }
               : { replyToEventId: lastEvent.eventId },
+            ctx,
           );
+          if (!sent.accepted && acc.adapterKind !== 'sandbox') return;
           firstQuotedSent = true;
         }
       }
@@ -3187,16 +3734,17 @@ export class DSSQQBridgeEngine {
       });
     }
 
-    if ((turnResult.replyText || streamedStepCount > 0) && sess.channelType === 'group' && (resolved.participationMode.effectiveValue === 'continuous' || resolved.participationMode.effectiveValue === 'natural')) {
+    if (!this.followedUp.has(lastEvent) && (turnResult.replyText || streamedStepCount > 0) && sess.channelType === 'group' && (resolved.participationMode.effectiveValue === 'continuous' || resolved.participationMode.effectiveValue === 'natural')) {
       this.followUps.set(sess.sessionId, {
         speakerId: lastEvent.senderId,
+        topic: topicKey(lastEvent.text, resolved),
         expiresAt: Date.now() + resolved.followUpWindowSec.effectiveValue * 1000,
         remainingTurns: resolved.followUpMaxTurns.effectiveValue,
       });
     }
 
     // 2. 二次权限核验后，将重任务（生图/视频）交给独立排队引擎
-    if (turnResult.actionRequest && (turnResult.actionRequest.type === 'image-gen' || turnResult.actionRequest.type === 'video-gen')) {
+    if (acc.adapterKind === 'sandbox' && turnResult.actionRequest && (turnResult.actionRequest.type === 'image-gen' || turnResult.actionRequest.type === 'video-gen')) {
       const isVideo = turnResult.actionRequest.type === 'video-gen';
       const featureOk = isVideo ? resolved.videoGenEnabled.effectiveValue : resolved.imageGenEnabled.effectiveValue;
       if (isOwner && featureOk) {
@@ -3207,7 +3755,7 @@ export class DSSQQBridgeEngine {
           channelId: sess.channelId,
           initiatorId: lastEvent.senderId,
           type: turnResult.actionRequest.type,
-          prompt: turnResult.actionRequest.prompt,
+          prompt: turnResult.actionRequest.prompt, replyToEventId: lastEvent.eventId,
         });
         this.pushStream({
           accountId: acc.accountId,
@@ -3224,9 +3772,9 @@ export class DSSQQBridgeEngine {
     this.pushDiagnostic({
       accountId: acc.accountId,
       sessionId: sess.sessionId,
-      stage: 'delivery',
-      outcome: 'delivered',
-      reasonCode: 'TURN_DELIVERED',
+      stage: 'host',
+      outcome: 'passed',
+      reasonCode: 'TURN_COMPLETED',
       summary: `宿主 ${driver.capabilities.displayName} 完成回复（合并 ${events.length} 条消息）`,
       latencyMs: Date.now() - startMs,
     });
@@ -3239,20 +3787,28 @@ export class DSSQQBridgeEngine {
     if (!acc || acc.paused) return { allowed: false, reason: '账号已暂停' };
     if (!sess || !sess.open || sess.paused) return { allowed: false, reason: '原会话已关闭或暂停' };
 
-    const msg = `✨ 作品已完成并复核通过（原会话直达）：${task.outputSummary}`;
-    await this.deliverOutbound(acc, task.sessionId, task.channelType, task.channelId, msg, '回复已发', task.type === 'video-gen' ? '🎬 视频作品' : '🎨 图片作品');
+    if (task.origin !== 'simulation' || acc.adapterKind !== 'sandbox') return { allowed: false, reason: '模拟任务不得发往真实账号' };
+    this.pushStream({ accountId: acc.accountId, sessionId: task.sessionId, direction: 'system',
+      senderId: 'simulation', senderName: '模拟创作', text: '仅模拟完成，未发送作品', tag: '重任务排队' });
     return { allowed: true };
+  }
+
+  private getDeliveryContext(sessionId: string, deliveryId: string): DeliveryContext | undefined {
+    const ctx = this.deliveryContexts.get(deliveryId);
+    return ctx?.sessionId === sessionId && this.deliveryAllowed(ctx) ? ctx : undefined;
   }
 
   /** 供后台创作子代理或 Agent 通过 qq_send_text MCP 工具主动发送文字消息（受全局急停、开放边界与路径脱敏保护） */
   async sendToolTextToSession(
     sessionId: string,
     text: string,
-  ): Promise<{ ok: boolean; status: string; detail: string }> {
+    deliveryId?: string,
+  ): Promise<{ ok: boolean; status: string; messageId?: string; detail: string }> {
     if (!this.globalEnabled) {
       return { ok: false, status: 'blocked', detail: '全局总开关已关闭（急停），拒绝外发' };
     }
-    const sess = this.sessions.get(sessionId);
+    const sess = this.findSession(sessionId);
+    if (sess) sessionId = sess.sessionId;
     if (!sess) return { ok: false, status: 'failed', detail: `未找到会话 ${sessionId}` };
     if (!sess.open || sess.paused) {
       return { ok: false, status: 'blocked', detail: `会话 ${sessionId} 未开放或已暂停，禁止发送` };
@@ -3271,8 +3827,11 @@ export class DSSQQBridgeEngine {
     if (!cleaned) {
       return { ok: false, status: 'failed', detail: '过滤本地路径后无可发送文字内容' };
     }
-    await this.deliverOutbound(acc, sess.sessionId, sess.channelType, sess.channelId, cleaned, '回复已发');
-    return { ok: true, status: 'accepted', detail: `文字消息已发送至 QQ (${sess.sessionId})` };
+    const ctx = deliveryId && this.getDeliveryContext(sessionId, deliveryId);
+    if (!ctx) return { ok: false, status: 'blocked', detail: '本轮或任务投递许可已失效' };
+    const receipt = await this.deliverOutbound(acc, sess.sessionId, sess.channelType, sess.channelId, cleaned, '回复已发', undefined,
+      { replyToEventId: ctx.replyToEventId }, ctx);
+    return { ok: receipt.accepted, status: receipt.status, messageId: receipt.messageId, detail: receipt.detail || receipt.status };
   }
 
   /**
@@ -3281,16 +3840,18 @@ export class DSSQQBridgeEngine {
    */
   async sendToolMediaToSession(params: {
     sessionId: string;
+    deliveryId?: string;
     kind: 'voice' | 'image' | 'video' | 'poke';
     filePath?: string;
     base64?: string;
+    selectedVersion?: string;
     isSticker?: boolean;
     targetUserId?: string;
-  }): Promise<{ ok: boolean; status: string; messageId?: string; detail: string }> {
+  }, internalContext?: DeliveryContext): Promise<{ ok: boolean; status: string; messageId?: string; detail: string }> {
     if (!this.globalEnabled) {
       return { ok: false, status: 'blocked', detail: '全局总开关已关闭（急停），拒绝外发' };
     }
-    const sess = this.sessions.get(params.sessionId);
+    const sess = this.findSession(params.sessionId);
     if (!sess) return { ok: false, status: 'failed', detail: `未找到会话 ${params.sessionId}` };
     if (!sess.open || sess.paused) {
       return { ok: false, status: 'blocked', detail: `会话 ${params.sessionId} 未开放或已暂停，禁止发送` };
@@ -3304,19 +3865,76 @@ export class DSSQQBridgeEngine {
       return { ok: false, status: 'failed', detail: '当前账号尚未连接 QQ 接入端（OneBot / 官方 SDK）' };
     }
 
-    const receipt = await adapter.sendMessage({
+    const ctx = internalContext || (params.deliveryId ? this.getDeliveryContext(sess.sessionId, params.deliveryId) : undefined);
+    const librarySticker = params.isSticker && params.kind === 'image' &&
+      this.stickers.some(s => s.filePath && s.filePath === params.filePath && (!s.sourceSessionId || this.findSession(s.sourceSessionId)?.sessionId === sess.sessionId));
+    if ((!ctx && (params.deliveryId !== undefined || !librarySticker)) || (params.isSticker && !librarySticker)) {
+      return { ok: false, status: 'blocked', detail: '本轮或任务投递许可已失效' };
+    }
+    if (ctx?.task && (params.kind !== (ctx.task.type === 'image-gen' ? 'image' : 'video') || !params.filePath || params.isSticker)) {
+      return { ok: false, status: 'blocked', detail: '该作品与登记的任务类型不符' };
+    }
+    if (ctx && !ctx.task) {
+      const driver = this.drivers.get(ctx.driverId)!;
+      const prefs = resolveSessionPreferences(acc, sess, driver.capabilities);
+      const canUse = (aud: SessionConfig['permissions']['voice']) =>
+        ctx.isOwner || aud === 'allowed-members' || (aud === 'selected' && sess.allowedMembers.includes(ctx.initiatorId));
+      const allowed = params.kind === 'voice' ? prefs.voiceReply.effectiveValue !== 'off' && canUse(sess.permissions.voice) :
+        params.kind === 'poke' ? acc.capabilities.supportsPoke :
+        params.isSticker ? params.kind === 'image' && prefs.emojiStyle.effectiveValue !== 'off' && prefs.emojiStyle.effectiveValue !== 'official-only' :
+        !ctx.backgroundOnly && (params.kind === 'video' ? ctx.isOwner && prefs.videoGenEnabled.effectiveValue :
+          (ctx.isOwner && prefs.imageGenEnabled.effectiveValue) || (prefs.imageReply.effectiveValue !== 'off' && canUse(sess.permissions.imagePicker)));
+      if (!allowed) return { ok: false, status: 'blocked', detail: '本轮未授权此类媒体' };
+    }
+    let media: Awaited<ReturnType<typeof prepareMedia>> | undefined;
+    if (params.kind !== 'poke') {
+      if (!params.filePath || params.base64 || !['image', 'voice', 'video'].includes(params.kind) ||
+          (params.selectedVersion && !/^[a-f0-9]{64}$/.test(params.selectedVersion))) {
+        return { ok: false, status: 'blocked', detail: '请选择本次许可的一份明确作品。' };
+      }
+      if (ctx?.preparingMedia) return { ok: false, status: 'blocked', detail: '正在核验本次交付，不重复投递。' };
+      if (ctx) ctx.preparingMedia = true;
+      try {
+        media = await prepareMedia({
+          kind: params.kind, filePath: path.basename(params.filePath) === params.filePath && ctx && !librarySticker ?
+            path.join(ctx.outputDir, params.filePath) : params.filePath, directory: librarySticker ? this.stickersDir : ctx!.outputDir,
+          expectedVersion: ctx?.task?.selectedVersion || params.selectedVersion,
+          asFile: acc.adapterKind === 'onebot-v11' && acc.onebotConfig?.mediaDeliveryMode === 'local-path',
+        });
+      } catch (err) {
+        const detail = err instanceof MediaRejected ? err.message : '文件核验失败，未外发';
+        this.pushDiagnostic({ accountId: acc.accountId, sessionId: sess.sessionId, stage: 'delivery',
+          outcome: 'blocked', reasonCode: 'MEDIA_REJECTED', summary: detail });
+        return { ok: false, status: 'blocked', detail };
+      } finally {
+        if (ctx) ctx.preparingMedia = false;
+      }
+      if (adapter !== this.liveAdapters.get(acc.accountId) || !sess.open || sess.paused ||
+          (ctx && (!this.deliveryAllowed(ctx) || (params.deliveryId && this.deliveryContexts.get(params.deliveryId) !== ctx)))) {
+        media.cleanup();
+        return { ok: false, status: 'blocked', detail: '核验期间原会话或许可已变化，未投递。' };
+      }
+      if (ctx?.task) ctx.task.selectedVersion = media.version;
+    }
+    const receipt = await this.sendTracked(acc, sess.sessionId, {
       accountId: acc.accountId,
+      replyToEventId: ctx?.replyToEventId,
       channelType: sess.channelType,
       channelId: sess.channelId,
       text: '',
-      voiceLocalPath: params.kind === 'voice' ? params.filePath : undefined,
-      voiceBase64: params.kind === 'voice' ? params.base64 : undefined,
-      imageLocalPath: params.kind === 'image' ? params.filePath : undefined,
-      imageBase64: params.kind === 'image' ? params.base64 : undefined,
+      voiceLocalPath: params.kind === 'voice' ? media?.localPath : undefined,
+      voiceBase64: params.kind === 'voice' ? media?.base64 : undefined,
+      imageLocalPath: params.kind === 'image' ? media?.localPath : undefined,
+      imageBase64: params.kind === 'image' ? media?.base64 : undefined,
       isSticker: params.isSticker,
-      videoLocalPath: params.kind === 'video' ? params.filePath : undefined,
-      videoBase64: params.kind === 'video' ? params.base64 : undefined,
+      videoLocalPath: params.kind === 'video' ? media?.localPath : undefined,
+      videoBase64: params.kind === 'video' ? media?.base64 : undefined,
       pokeTargetUserId: params.kind === 'poke' ? (params.targetUserId || sess.channelId) : undefined,
+    }, ctx).finally(() => {
+      try { media?.cleanup(); } catch {
+        this.pushDiagnostic({ accountId: acc.accountId, sessionId: sess.sessionId, stage: 'delivery',
+          outcome: 'failed', reasonCode: 'MEDIA_TEMP_BUSY', summary: '外发副本被占用，未能清理。' });
+      }
     });
 
     const labelMap = {
@@ -3326,8 +3944,8 @@ export class DSSQQBridgeEngine {
       poke: '👉 戳一戳',
     };
     const summary = receipt.accepted
-      ? `${labelMap[params.kind]}已发送至 QQ (msg_id=${receipt.messageId || 'ok'})`
-      : `${labelMap[params.kind]}发送失败 (${receipt.status}): ${receipt.detail || ''}`;
+      ? labelMap[params.kind] + '已获接口接受' + (receipt.messageId ? '，编号 ' + receipt.messageId : '')
+      : labelMap[params.kind] + (receipt.status === 'unknown' ? '回执未知，不重发。' : '发送失败。') + (receipt.detail || '');
 
     this.pushStream({
       accountId: acc.accountId,
@@ -3335,8 +3953,8 @@ export class DSSQQBridgeEngine {
       direction: 'out',
       senderId: acc.botSelfId,
       senderName: acc.botDisplayName,
-      text: params.filePath ? `${labelMap[params.kind]}（${params.filePath}）` : labelMap[params.kind],
-      tag: '回复已发',
+      text: labelMap[params.kind],
+      tag: receipt.accepted ? '回复已发' : receipt.status === 'unknown' ? '回执未知' : '发送失败',
       detail: summary,
       mediaBadge: labelMap[params.kind],
     });
@@ -3344,12 +3962,12 @@ export class DSSQQBridgeEngine {
       accountId: acc.accountId,
       sessionId: sess.sessionId,
       stage: 'delivery',
-      outcome: receipt.accepted ? 'delivered' : 'failed',
-      reasonCode: receipt.accepted ? `TOOL_${params.kind.toUpperCase()}_SENT` : `TOOL_${params.kind.toUpperCase()}_FAILED`,
+      outcome: receipt.accepted ? 'delivered' : receipt.status === 'unknown' ? 'unknown' : 'failed',
+      reasonCode: 'TOOL_' + params.kind.toUpperCase() + '_' + (receipt.accepted ? 'SENT' : receipt.status.toUpperCase()),
       summary,
     });
 
-    if (receipt.accepted) {
+    if (receipt.accepted || receipt.status === 'unknown') {
       if (params.filePath) this.markMediaSent(sess.sessionId, params.filePath);
       if (params.kind === 'voice') this.lastVoiceSentAt.set(sess.sessionId, Date.now());
     }
@@ -3415,7 +4033,7 @@ export class DSSQQBridgeEngine {
         const resolved = path.resolve(s);
         const key = resolved.toLowerCase();
         if (seen.has(key)) return;
-        if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+        if (path.isAbsolute(resolved)) {
           seen.add(key);
           extractedMedia.push({
             kind: audioExtRe.test(resolved) ? 'voice' : 'image',
@@ -3445,34 +4063,47 @@ export class DSSQQBridgeEngine {
     return { cleanedText: cleaned, extractedMedia };
   }
 
-  handleMessageRecall(sessionId: string, messageId: string): boolean {
-    let removed = false;
+  handleMessageRecall(sessionId: string, messageId: string, accountId?: string): boolean {
+    const session = this.findSession(sessionId, accountId);
+    if (!session && accountId && /^(group|private):/.test(sessionId)) {
+      const type = sessionId.startsWith('group:') ? 'group' : 'private';
+      sessionId = channelKey(accountId, type, sessionId.slice(type.length + 1));
+    } else if (!session) return false;
+    else sessionId = session.sessionId;
+    const now = Date.now();
+    for (const [key, until] of this.withdrawn) if (until < now) this.withdrawn.delete(key);
+    this.withdrawn.set(JSON.stringify([sessionId, messageId]), now + 86_400_000);
+    const keep = (e: IncomingMessageEvent) => e.eventId !== messageId && e.quotedMessage?.messageId !== messageId;
     for (const [key, buf] of this.mergeBuffers) {
       if (buf.sessionId !== sessionId) continue;
-      const before = buf.events.length;
-      buf.events = buf.events.filter((e) => e.eventId !== messageId);
-      if (buf.events.length < before) {
-        removed = true;
-        if (buf.events.length === 0) {
-          if (buf.timer) clearTimeout(buf.timer);
-          this.mergeBuffers.delete(key);
-        }
-        this.pushDiagnostic({
-          accountId: 'recall',
-          sessionId,
-          stage: 'pacing',
-          outcome: 'cancelled',
-          reasonCode: 'MESSAGE_RECALLED_IN_BUFFER',
-          summary: `消息 ${messageId} 已被撤回，已从连发等待缓冲中移除`,
-        });
+      buf.events = buf.events.filter(keep);
+      if (!buf.events.length) {
+        if (buf.timer) clearTimeout(buf.timer);
+        this.mergeBuffers.delete(key);
       }
     }
-    return removed;
+    const wave = this.naturalDebounceWaves.get(sessionId);
+    if (wave) {
+      wave.events = wave.events.filter(keep);
+      if (!wave.events.length) {
+        clearTimeout(wave.timer);
+        this.naturalDebounceWaves.delete(sessionId);
+      }
+    }
+    const retain = (m: { eventId?: string }) => m.eventId !== messageId;
+    this.recentGroupContext.set(sessionId, (this.recentGroupContext.get(sessionId) ?? []).filter(retain));
+    this.recentSessionImages.set(sessionId, (this.recentSessionImages.get(sessionId) ?? []).filter(retain));
+    this.naturalBuffers.set(sessionId, (this.naturalBuffers.get(sessionId) ?? []).filter(retain));
+    this.taskManager.invalidatePending(t => t.sessionId === sessionId && t.sourceEventIds.includes(messageId), '依赖的原消息已撤回');
+    this.persistDedupeReceipts();
+    this.pushDiagnostic({ accountId: session?.accountId || accountId!, sessionId, stage: 'pacing',
+      outcome: 'cancelled', reasonCode: 'MESSAGE_RECALLED_IN_BUFFER', summary: '已清理撤回消息，拦截依赖它的待发结果' });
+    return true;
   }
 
   private recordGroupContext(
     sessionId: string,
-    entry: { eventId?: string; senderName: string; text: string; timestamp: number; isBot?: boolean },
+    entry: GroupContextEntry,
   ): void {
     if (entry.isBot) return;
     const now = Date.now();
@@ -3497,7 +4128,7 @@ export class DSSQQBridgeEngine {
     if (!content) return { triggered: false, reason: '消息无有效文本或媒体描述' };
 
     const list = (this.naturalBuffers.get(sess.sessionId) ?? []).filter((m) => now - m.timestamp <= windowMs);
-    list.push({ senderName: event.senderName, text: content, timestamp: now });
+    list.push({ eventId: event.eventId, senderName: event.senderName, text: content, timestamp: now });
     while (list.length > maxMsgs) list.shift();
     this.naturalBuffers.set(sess.sessionId, list);
 
@@ -3598,14 +4229,20 @@ export class DSSQQBridgeEngine {
     sessionId: string,
     messageId: string,
     emojiId: string,
+    deliveryId?: string,
   ): Promise<{ ok: boolean; status: string; detail: string }> {
-    const sess = this.sessions.get(sessionId);
+    const sess = this.findSession(sessionId);
+    if (sess) sessionId = sess.sessionId;
     if (!sess || !sess.open || sess.paused) {
       return { ok: false, status: 'blocked', detail: `会话 ${sessionId} 未开放或已暂停` };
     }
     const adapter = this.liveAdapters.get(sess.accountId);
     if (!adapter || !adapter.isConnected() || !adapter.reactEmoji) {
       return { ok: false, status: 'failed', detail: '当前账号接入端不支持贴表情回应或未连接' };
+    }
+    const ctx = deliveryId && this.getDeliveryContext(sessionId, deliveryId);
+    if (this.isWithdrawn(sessionId, messageId) || (deliveryId !== undefined && (!ctx || ctx.task || !ctx.sourceEventIds.includes(messageId)))) {
+      return { ok: false, status: 'blocked', detail: '不是本轮可回应的消息' };
     }
     const receipt = await adapter.reactEmoji(messageId, emojiId);
     return {
@@ -3628,6 +4265,65 @@ export class DSSQQBridgeEngine {
       }));
   }
 
+  /** 仅核对本机器人和原会话，未拿到平台编号的未知记录不能靠猜测恢复。 */
+  private async reconcileReceipts(acc: AccountConfig, adapter: QQAdapter): Promise<void> {
+    if (!adapter.verifyReceipt) return;
+    for (const row of this.deliveryReceipts) {
+      if (row.status !== 'unknown' || !row.messageId || row.accountId !== acc.accountId ||
+          row.botSelfId !== acc.botSelfId || row.adapterKind !== acc.adapterKind) continue;
+      const sess = this.sessions.get(row.sessionId);
+      if (!sess || sess.accountId !== acc.accountId || this.liveAdapters.get(acc.accountId) !== adapter || !adapter.isConnected()) continue;
+      const verified = await adapter.verifyReceipt(sess.channelType, sess.channelId, row.messageId).catch(() => false);
+      if (!verified || this.liveAdapters.get(acc.accountId) !== adapter || row.botSelfId !== acc.botSelfId) continue;
+      row.status = 'accepted';
+      const task = row.taskId && this.taskManager.get(row.taskId);
+      if (task) this.taskManager.finish(task, 'accepted', row.messageId);
+      this.persistDedupeReceipts();
+      this.pushDiagnostic({ accountId: acc.accountId, sessionId: sess.sessionId, stage: 'delivery', outcome: 'delivered',
+        reasonCode: 'QQ_RECEIPT_RECONCILED', summary: '重连核对到原消息编号，平台已接受，未重复发送' });
+    }
+  }
+
+  /** 文字与媒体共用一次登记。交给接入端后只等原回执，绝不因断线重发。 */
+  private async sendTracked(acc: AccountConfig, sessionId: string, payload: OutboundMessagePayload, ctx?: DeliveryContext): Promise<SendReceipt> {
+    const adapter = this.liveAdapters.get(acc.accountId);
+    const fail = (detail: string): SendReceipt => ({ accepted: false, status: 'failed', detail });
+    if (!this.globalEnabled || acc.paused || !adapter?.isConnected()) return fail('接入端未连接或已暂停');
+    if (sessionId !== channelKey(acc.accountId, payload.channelType, payload.channelId) ||
+        (ctx && (sessionId !== ctx.sessionId || !this.deliveryAllowed(ctx)))) return fail('原会话或投递许可已失效');
+    if (payload.replyToEventId && this.isWithdrawn(sessionId, payload.replyToEventId)) return fail('原消息已经撤回');
+    if (acc.adapterKind === 'official-sdk' && !payload.replyToEventId) return fail('缺少官方被动回复依据，已阻止主动消息');
+    if (ctx?.task && !this.taskManager.claim(ctx.task, !!(payload.imageBase64 || payload.imageLocalPath || payload.videoLocalPath || payload.videoBase64))) return fail('此作品已停止投递或已交给接入端');
+    const row: PersistedDedupeReceipts['receipts'][number] = {
+      accountId: acc.accountId, botSelfId: acc.botSelfId, adapterKind: acc.adapterKind,
+      sessionId, taskId: ctx?.task?.taskId, attemptId: crypto.randomUUID(), status: 'sending', timestamp: Date.now(),
+    };
+    this.deliveryReceipts.push(row);
+    if (this.deliveryReceipts.length > 500) this.deliveryReceipts.shift();
+    if (!this.persistDedupeReceipts()) {
+      row.status = 'failed';
+      if (ctx?.task) this.taskManager.finish(ctx.task, 'failed');
+      return fail('无法登记发件状态，已阻止发送');
+    }
+    let receipt: SendReceipt;
+    try {
+      const pending = adapter.sendMessage(payload);
+      if (ctx?.task) this.emit('task', ctx.task);
+      receipt = await pending;
+      if (receipt.accepted && !receipt.messageId && !payload.pokeTargetUserId) {
+        receipt = { accepted: false, status: 'unknown', detail: '接入端未返回消息编号' };
+      }
+    } catch {
+      receipt = { accepted: false, status: 'unknown', detail: '接入端未返回回执，不自动重发' };
+    }
+    row.status = receipt.status;
+    row.messageId = receipt.messageId;
+    if (ctx && receipt.status === 'unknown') ctx.uncertain = true;
+    if (ctx?.task) this.taskManager.finish(ctx.task, receipt.status, receipt.messageId);
+    this.persistDedupeReceipts();
+    return receipt;
+  }
+
   private async deliverOutbound(
     acc: AccountConfig,
     sessionId: string,
@@ -3637,18 +4333,14 @@ export class DSSQQBridgeEngine {
     tag: StreamDecisionTag,
     mediaBadge?: string,
     opts?: { replyToEventId?: string; quoteMessageId?: string; atUserId?: string },
-  ): Promise<void> {
-    let adapter = this.liveAdapters.get(acc.accountId);
-    // 若真实账号恰好处于短时断线重连中，等待短暂重连窗口再检测一次，避免丢消息
-    const retryWaitMs = Math.round(2000 * this.pacingTimeScale);
-    if (acc.adapterKind !== 'sandbox' && adapter && !adapter.isConnected() && retryWaitMs > 0) {
-      await new Promise((r) => setTimeout(r, retryWaitMs));
-      adapter = this.liveAdapters.get(acc.accountId);
-    }
+    ctx?: DeliveryContext,
+  ): Promise<SendReceipt> {
+    const filtered: SendReceipt = { accepted: false, status: 'failed', detail: '内容已被过滤，未发送' };
     // 兜底硬拦：绝不把静默控制标记（[保持安静] / SILENT / NO_REPLY）原样发到 QQ
-    let finalText = text;
+    let finalText = text.replace(/(?<![a-z])(?:file:\/\/\/)?[a-z]:[\\/][^\r\n<>"]+|(?:^|\s)\/(?:home|Users|tmp|mnt|var)\/[^\r\n<>"]+/gim, '').trim();
+    if (!finalText) return filtered;
     if (/^[\s\[【]*(?:保持安静|SILENT|NO_REPLY)[\]】\s。！!.]*$/i.test(finalText.trim())) {
-      return;
+      return filtered;
     }
     const sessForFilter = this.sessions.get(sessionId);
     if (sessForFilter) {
@@ -3659,68 +4351,27 @@ export class DSSQQBridgeEngine {
         const eFreq = resPrefs.emojiFrequency.effectiveValue;
         if (eStyle === 'custom-only' || eStyle === 'off' || eFreq === 'off') {
           finalText = stripQQFaceTags(finalText);
-          if (!finalText) return;
+          if (!finalText) return filtered;
         }
       }
     }
 
-    let receiptNote: string | undefined;
-    let deliveryFailed = false;
-    if (adapter && adapter.isConnected()) {
-      const receipt = await adapter.sendMessage({
-        accountId: acc.accountId,
-        channelType,
-        channelId,
-        text: finalText,
-        replyToEventId: opts?.replyToEventId,
-        quoteMessageId: opts?.quoteMessageId,
-        atUserId: opts?.atUserId,
-      });
-      this.deliveryReceipts.push({
-        sessionId,
-        messageId: receipt.messageId,
-        status: receipt.status,
-        timestamp: Date.now(),
-      });
-      this.persistDedupeReceipts();
-      receiptNote = receipt.accepted
-        ? `QQ 接入端已接受 (msg_id=${receipt.messageId || 'ok'})`
-        : `QQ 发送未确认 (${receipt.status}): ${receipt.detail || ''}`;
-      if (!receipt.accepted) {
-        deliveryFailed = true;
-        this.pushDiagnostic({
-          accountId: acc.accountId,
-          sessionId,
-          stage: 'delivery',
-          outcome: 'failed',
-          reasonCode: 'QQ_SEND_FAILED',
-          summary: receiptNote,
-        });
-      }
-    } else if (acc.adapterKind !== 'sandbox' && this.liveAdapters.has(acc.accountId)) {
-      deliveryFailed = true;
-      receiptNote = 'QQ 接入端当前未连接（可能正在重连或已断开），该条回复未能发往 QQ';
-      this.pushDiagnostic({
-        accountId: acc.accountId,
-        sessionId,
-        stage: 'delivery',
-        outcome: 'failed',
-        reasonCode: 'QQ_ADAPTER_OFFLINE',
-        summary: receiptNote,
-      });
+    const simulated = acc.adapterKind === 'sandbox';
+    const receipt = simulated
+      ? { accepted: false, status: 'failed' as const, detail: '沙盒模拟，未向 QQ 发送', messageId: undefined }
+      : await this.sendTracked(acc, sessionId, { accountId: acc.accountId, channelType, channelId, text: finalText, ...opts }, ctx);
+    const note = receipt.accepted ? 'QQ 接口已接受，消息编号 ' + receipt.messageId :
+      simulated ? receipt.detail! : (receipt.status === 'unknown' ? '回执未知，未重发。' : '发送失败。') + (receipt.detail || '');
+    if (!simulated && !receipt.accepted) {
+      this.pushDiagnostic({ accountId: acc.accountId, sessionId, stage: 'delivery', outcome: receipt.status === 'unknown' ? 'unknown' : 'failed',
+        reasonCode: receipt.status === 'unknown' ? 'QQ_SEND_UNKNOWN' : 'QQ_SEND_FAILED', summary: note });
     }
-
     this.pushStream({
-      accountId: acc.accountId,
-      sessionId,
-      direction: 'out',
-      senderId: acc.botSelfId,
-      senderName: acc.botDisplayName,
-      text: finalText,
-      tag: deliveryFailed ? '已急停拦截' : tag,
-      detail: receiptNote,
-      mediaBadge,
+      accountId: acc.accountId, sessionId, direction: 'out', senderId: acc.botSelfId,
+      senderName: acc.botDisplayName, text: finalText, mediaBadge, detail: note,
+      tag: simulated || receipt.accepted ? tag : receipt.status === 'unknown' ? '回执未知' : '发送失败',
     });
+    return { ...receipt, detail: note };
   }
 
   /** AI 辅助行为诊断：仅抽取最近脱敏状态记录归纳“为什么没回” */
@@ -3813,21 +4464,7 @@ export class DSSQQBridgeEngine {
         `已聊轮次：${binding?.turnCount ?? 0} 轮`,
       ].join('\n');
     } else if (cmd === '/stop' || cmd === '/中断') {
-      const stopTasks = this.taskManager.stopByOwnerInSession({
-        accountId: acc.accountId,
-        sessionId: sess.sessionId,
-        initiatorId: event.senderId,
-      });
-      const drv = this.drivers.get(acc.driverId);
-      const cancelledHost = drv?.cancelSessionTurn
-        ? await drv.cancelSessionTurn(`${acc.accountId}:${sess.sessionId}`)
-        : false;
-      reply =
-        stopTasks.outcome === 'none'
-          ? cancelledHost
-            ? '已向宿主发送中断信号，停止当前正在生成的回合。'
-            : '已执行本会话中断检查（当前无在途回合或待发任务）。'
-          : `已停止本会话 ${stopTasks.affected.length} 项待发任务${cancelledHost ? '并中断宿主在途生成' : ''}。`;
+      reply = await this.stopDelivery(acc, sess, event);
     } else if (cmd === '/bind') {
       if (!arg) {
         reply = '用法：/bind <宿主会话ID>（例如 /bind session-xxxx）';
@@ -3853,6 +4490,11 @@ export class DSSQQBridgeEngine {
         '/status - 查看当前宿主、工作区与会话绑定',
         '/bind <会话ID> - 切换到指定的已有宿主会话',
         '/stop - 中断/停止本会话待发任务',
+        '/tasks - 查看本人的原会话作品编号和进度',
+        '/edit 编号 完整请求 - 修改未提交作品',
+        '/hold 编号 - 停止投递，排队中的作品不再提交',
+        '/cancel 编号 - 取消生成并停止投递',
+        '/resume 编号 - 继续处理暂停待选的作品',
         '/close - 关闭当前会话开放状态',
         '/isbot <QQ号> / /notbot <QQ号> - 标记或恢复机器人降权',
       ].join('\n');
@@ -3886,7 +4528,8 @@ export class DSSQQBridgeEngine {
     if (channelType === 'private') {
       return acc.ownerBindings.private === senderId;
     }
-    return acc.ownerBindings[channelId] === senderId || acc.ownerBindings.private === senderId;
+    const groupOwner = acc.ownerBindings[channelId];
+    return groupOwner ? groupOwner === senderId : acc.adapterKind !== 'official-sdk' && acc.ownerBindings.private === senderId;
   }
 
   /** 统一匹配纯文本句首 `@机器人名`（手打 @ 未选弹窗时）及句首唤醒词（自动剥离句首 @/＠ 并忽略大小写） */
@@ -3948,7 +4591,7 @@ export class DSSQQBridgeEngine {
     }
 
     // 本人引用本群文字明确要求创作可免点名
-    if (isOwner && event.quotedMessage && event.quotedMessage.channelId === sess.channelId && /画|视频|生图/.test(event.text)) {
+    if (isOwner && event.quotedMessage && event.quotedMessage.channelId === sess.channelId && detectCreativeDelegationIntent(event.text)) {
       return { triggered: true, reason: '本人引用本群原文发起创作（免点名）' };
     }
 
@@ -3956,10 +4599,12 @@ export class DSSQQBridgeEngine {
     const mode = resolved.participationMode.effectiveValue;
     if (mode === 'continuous' || mode === 'natural') {
       const follow = this.followUps.get(sess.sessionId);
-      if (follow && follow.speakerId === event.senderId && follow.expiresAt > Date.now() && follow.remainingTurns > 0) {
+      if (follow && follow.speakerId === event.senderId && !event.quoteRequested && !event.quotedMessage &&
+          follow.topic === topicKey(event.text, resolved) && follow.expiresAt > Date.now() && follow.remainingTurns > 0) {
         if (this.isAddressingThirdParty(event, acc, resolved)) {
           return { triggered: false, reason: '对方正在 @/回复其他人或称呼第三方（如老大/群主），跟聊窗口自动避让' };
         }
+        this.followedUp.add(event);
         follow.remainingTurns -= 1;
         return { triggered: true, reason: `连续交流跟聊窗口命中（剩余 ${follow.remainingTurns} 轮）` };
       }
