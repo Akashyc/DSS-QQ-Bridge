@@ -1,0 +1,771 @@
+.dss-nexus {
+  --text: var(--dss-whale-label);
+  --muted: var(--dss-whale-muted);
+  --accent: var(--dss-whale-accent-text);
+  --accent-soft: var(--dss-whale-nav-active);
+  --bg-card: var(--dss-whale-layer);
+  --bg-hover: var(--dss-whale-hover);
+  --border: var(--dss-whale-rule);
+  --border-strong: var(--dss-whale-edge-3);
+  --ok: var(--dss-whale-tag-success-text);
+  --warn: var(--dss-whale-tag-warning-text);
+  --bg-subtle: var(--dss-whale-tile);
+  --bg-active: var(--dss-whale-nav-active);
+  --code-bg: var(--dss-whale-tile);
+  --text-2: var(--dss-whale-label);
+  --accent-border: var(--dss-whale-button-dim);
+  --ok-soft: var(--dss-whale-tag-success);
+  --warn-soft: var(--dss-whale-tag-warning);
+  --danger-soft: var(--dss-whale-tag-danger);
+  --warn-border: var(--dss-whale-mark-warning);
+  --danger: var(--dss-whale-tag-danger-text);
+  --radius-md: var(--dss-whale-radius-panel);
+  --shadow-xs: var(--dss-whale-elevation-stroke);
+}
+
+/* ==================== 顶栏 ==================== */
+.top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+/* ==================== 通用组件 ==================== */
+.card-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.subpanel {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.row-nowrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+.col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.stack-sm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.master-detail {
+  display: grid;
+  grid-template-columns: 310px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.dss-nexus-panel:has(.master-detail) {
+  container-type: size;
+}
+.sticky-list {
+  position: sticky;
+  top: 0;
+  max-height: 100cqh;
+}
+.scroll-area {
+  overflow-y: auto;
+  min-height: 0;
+  padding-right: 2px;
+}
+
+/* 徽章与状态点 */
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.dot.ok {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px var(--ok-soft);
+}
+.dot.off {
+  background: var(--muted);
+}
+.dot.danger {
+  background: var(--danger);
+  box-shadow: 0 0 0 3px var(--danger-soft);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.dss-nexus :is(.chip-wrap, #acc-owner-summary) .badge,
+.dss-nexus #mcp-service-pill {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  overflow-wrap: anywhere;
+}
+.dss-nexus :is(.list-item, .sticker-sub) .badge {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dss-nexus .list-item .row-nowrap > .badge {
+  max-width: 50%;
+}
+
+/* 表单布局，控件材质来自下方探索鲸影组件 */
+code,
+.mono {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 12px;
+  background: var(--code-bg);
+  padding: 2px 6px;
+  border-radius: 2px;
+}
+.muted {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+/* ==================== 宿主选择卡片 ==================== */
+.host-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  gap: 12px;
+}
+.host-card {
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  padding: 14px 15px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  transition:
+    border-color 0.15s,
+    background 0.15s,
+    box-shadow 0.15s;
+}
+.host-card:hover {
+  border-color: var(--border-strong);
+}
+.host-card.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 2px 10px var(--accent-soft);
+}
+.host-card-title {
+  font-weight: 600;
+  font-size: 13.5px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.host-card-desc {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+/* ==================== 标签芯片输入框（唤醒词 / 话题词） ==================== */
+.dss-nexus-panel .dss-setting-row.vertical {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+.setting-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.tag-editor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+.tag-editor [data-dss-whale-input-field] {
+  flex: 1 1 180px;
+}
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 2px;
+  font-size: 12.5px;
+  font-weight: 500;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+}
+
+/* ==================== DSS 统一风格 MCP 连接配置面板 ==================== */
+.mcp-code-box {
+  margin: 0;
+  padding: 16px 14px;
+  border-radius: 2px;
+  background: var(--bg-subtle);
+  color: var(--text);
+  border: 1px solid var(--border);
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.65;
+  overflow-x: auto;
+  white-space: pre;
+}
+.mcp-tool-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.mcp-tool-card {
+  padding: 11px 14px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mcp-tool-name {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+@container dss-panel (max-width: 850px) {
+  .mcp-tool-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ==================== 列表项（账号 / 会话） ==================== */
+.list-item {
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  background: transparent;
+}
+.list-item > button {
+  flex: 1;
+  min-width: 0;
+  display: block;
+  text-align: start;
+  background: transparent;
+  border: none;
+  padding: 11px 12px;
+}
+.list-item > input {
+  margin-inline: 10px 0;
+  flex: none;
+}
+.list-item:hover {
+  background: var(--bg-hover);
+}
+.list-item:has(> [aria-pressed='true']) {
+  background: var(--bg-active);
+  border-color: var(--accent-border);
+}
+.star-btn {
+  background: none;
+  border: none;
+  padding: 2px 4px;
+  cursor: pointer;
+  font-size: 14px;
+  color: var(--muted);
+  line-height: 1;
+  transition: transform 0.12s;
+}
+.star-btn:hover {
+  color: var(--accent);
+}
+html body .star-btn.on {
+  color: var(--warn);
+}
+
+#sess-subtab-content .dss-setting-row,
+#sess-subtab-content .dss-setting-control {
+  flex-wrap: wrap;
+}
+#sess-subtab-content .dss-setting-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+@container dss-panel (inline-size >= 32rem) {
+  #sess-subtab-content .dss-setting-row > .dss-setting-info {
+    flex-basis: 220px;
+  }
+}
+.setting-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+  padding: 3px 9px;
+  border-radius: 2px;
+  font-size: 12px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  border: 1px solid var(--warn-border);
+}
+
+/* 折叠高级区 */
+details.fold {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+}
+details.fold summary {
+  padding: 10px 14px;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  user-select: none;
+  list-style: none;
+  display: flex;
+  align-items: center;
+}
+#tab-overview .dss-canvas {
+  padding-block-start: 0;
+}
+.step-link {
+  width: 100%;
+  text-align: start;
+  background: none;
+  border: none;
+}
+.dss-nexus button.step-link:hover {
+  background: var(--dss-whale-hover);
+}
+.dss-nexus .step-link .step-num {
+  flex: none;
+  width: 20px;
+}
+.dss-nexus #onboarding-steps .step-link {
+  flex-direction: row;
+  align-items: center;
+}
+details.fold .fold-body {
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--border);
+}
+
+/* ==================== 表情包全宽方格画廊（绝不裁切 + 悬浮快捷操作） ==================== */
+.sticker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(146px, 1fr));
+  gap: 12px;
+}
+.sticker-card {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  transition:
+    border-color 0.14s,
+    transform 0.14s,
+    box-shadow 0.14s;
+}
+label.sticker-card {
+  cursor: pointer;
+}
+.sticker-card:hover {
+  border-color: var(--accent-border);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-xs);
+}
+.sticker-card.picked {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.sticker-thumb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 2px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  overflow: hidden;
+  font-size: 16px;
+}
+.sticker-thumb img {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  display: block;
+}
+.sticker-actions {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 0.14s;
+  z-index: 2;
+}
+.sticker-card:hover .sticker-actions {
+  opacity: 1;
+}
+.sticker-card:focus-within .sticker-actions {
+  opacity: 1;
+}
+@media (hover: none) {
+  .sticker-actions {
+    opacity: 1;
+  }
+}
+.sticker-act-btn {
+  border: none;
+  background: transparent;
+  color: var(--text);
+  width: 26px;
+  height: 26px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.sticker-act-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.sticker-act-btn.del:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.sticker-check {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  z-index: 3;
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+}
+.sticker-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 2px;
+}
+.sticker-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sticker-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.pager-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  margin-top: 4px;
+}
+.stk-group-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.stk-pill .cnt {
+  font-size: 12px;
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==================== 实时消息流 & 运行记录 ==================== */
+.stream-container {
+  height: calc(100vh - 230px);
+  min-height: 360px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 2px;
+}
+.stream-row {
+  display: grid;
+  grid-template-columns: 74px 140px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: start;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+}
+.stream-row.out {
+  border-left: 3px solid var(--accent);
+  background: var(--bg-subtle);
+}
+.stream-row.in {
+  border-left: 3px solid var(--ok);
+}
+.stream-row.system {
+  border-left: 3px solid var(--warn);
+}
+
+.log-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.log-table th,
+.log-table td {
+  text-align: left;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.log-table th {
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 12px;
+  background: var(--bg-subtle);
+}
+.log-table tr:last-child td {
+  border-bottom: none;
+}
+
+/* 工具芯片 */
+.chip-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.code-box {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 2px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+}
+
+/* 响应式 */
+@container dss-panel (max-width: 850px) {
+  .grid-2,
+  .master-detail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container dss-panel (max-width: 850px) or (max-height: 520px) {
+  .sticky-list {
+    position: static;
+    max-height: none;
+  }
+  .scroll-area {
+    max-height: 50cqh;
+  }
+}
+@container dss-panel (max-width: 650px) {
+  .stream-row {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .card,
+  .subpanel,
+  .row > *,
+  .master-detail > * {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+}
+
+.dss-nexus .tab-pane {
+  min-width: 0;
+}
+#host-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+#host-pill .host-name {
+  max-width: 16em;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.dss-nexus .dss-setting-control .module-select {
+  min-width: min(150px, 100%);
+}
+.dss-nexus .dss-setting-control:has(.dnd-times) .module-select {
+  width: 90px;
+  min-width: 0;
+}
+.dnd-times {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+.dnd-times [data-dss-whale-input-field] {
+  width: 68px;
+}
+.dnd-times input {
+  text-align: center;
+}
+.simulator {
+  container: simulation / inline-size;
+}
+.sim-message,
+.sim-params,
+.sim-options,
+.asr-layout {
+  display: grid;
+  gap: 10px 14px;
+  align-items: center;
+}
+.sim-message {
+  grid-template-columns: 160px minmax(0, 1fr);
+}
+.sim-params,
+.sim-options,
+#sim-result-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.sim-options label,
+.sim-params label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+.sim-options label {
+  flex-direction: row-reverse;
+}
+.sim-params [data-dss-whale-input-field] {
+  width: 78px;
+}
+@container simulation (width >= 610px) {
+  :is(.sim-options, .sim-params) label:not(:first-child) {
+    padding-left: 14px;
+    border-left: 1px solid var(--border);
+  }
+}
+.sim-params {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+#sim-result-grid:empty {
+  display: none;
+}
+@container simulation (width < 610px) {
+  .sim-params,
+  .sim-options,
+  #sim-result-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container simulation (width < 420px) {
+  .sim-message {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.asr-layout {
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 22px;
+  align-items: start;
+}
+.asr-layout > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.asr-layout .asr-field {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+}
+.asr-layout .asr-field > span {
+  width: 100%;
+}
+.asr-layout .fold-body {
+  line-height: 1.75;
+}
+.asr-layout details.fold ol.fold-body {
+  margin: 0;
+  padding-left: 32px;
+}
+.asr-layout li + li {
+  margin-top: 8px;
+}
+@container dss-panel (width < 800px) {
+  .asr-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+}
+.dss-nexus .card-hd {
+  gap: 8px;
+}
+.dss-nexus .step-num {
+  font:
+    600 13px Consolas,
+    monospace;
+  color: var(--accent);
+}
+@container nexus (max-width: 540px) {
+  #host-pill {
+    display: none;
+  }
+}

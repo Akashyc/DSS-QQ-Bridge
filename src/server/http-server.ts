@@ -36,11 +36,12 @@ export function createBridgeHttpServer(engine: DSSQQBridgeEngine) {
 
     try {
       // --- 静态页面 ---
-      if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
-        const htmlPath = path.join(publicDir, 'index.html');
-        const html = fs.readFileSync(htmlPath, 'utf8');
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(html);
+      if (method === 'GET' && ['/', '/index.html', '/nexus.js', '/bridge.js', '/bridge.css'].includes(pathname)) {
+        const file = pathname === '/' ? 'index.html' : pathname.slice(1);
+        const type = file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html';
+        const content = fs.readFileSync(path.join(publicDir, file));
+        res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-cache' });
+        res.end(content);
         return;
       }
 

@@ -1,573 +1,37 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>DSS-QQ-Bridge · QQ 桥接工作台</title>
-  <style>
-    /* ==================== 设计系统：高清晰度极简工作台（明 / 暗双主题） ==================== */
-    :root, [data-theme="light"] {
-      --bg: #f4f6f9;
-      --bg-sidebar: #ffffff;
-      --bg-card: #ffffff;
-      --bg-subtle: #f8fafc;
-      --bg-hover: #f1f5f9;
-      --bg-active: #eff6ff;
-      --border: #e5e9f0;
-      --border-strong: #cbd5e1;
-      --text: #0f172a;
-      --text-2: #334155;
-      --muted: #64748b;
-      --accent: #2563eb;
-      --accent-hover: #1d4ed8;
-      --accent-soft: #eff6ff;
-      --accent-border: #bfdbfe;
-      --ok: #059669;
-      --ok-soft: #ecfdf5;
-      --ok-border: #a7f3d0;
-      --warn: #d97706;
-      --warn-soft: #fffbeb;
-      --warn-border: #fde68a;
-      --danger: #dc2626;
-      --danger-soft: #fef2f2;
-      --danger-border: #fecaca;
-      --purple: #7c3aed;
-      --purple-soft: #f5f3ff;
-      --purple-border: #ddd6fe;
-      --shadow-xs: 0 1px 2px rgba(15, 23, 42, .04);
-      --shadow-sm: 0 2px 8px rgba(15, 23, 42, .05), 0 1px 2px rgba(15, 23, 42, .03);
-      --input-bg: #ffffff;
-      --code-bg: #f1f5f9;
-      --radius-lg: 14px;
-      --radius-md: 10px;
-      --radius-sm: 8px;
-    }
-
-    [data-theme="dark"] {
-      --bg: #0b0f17;
-      --bg-sidebar: #0f1522;
-      --bg-card: #131b2b;
-      --bg-subtle: #182235;
-      --bg-hover: #1e2a40;
-      --bg-active: rgba(56, 189, 248, .12);
-      --border: rgba(148, 163, 184, .14);
-      --border-strong: rgba(148, 163, 184, .28);
-      --text: #f1f5f9;
-      --text-2: #cbd5e1;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --accent-hover: #7dd3fc;
-      --accent-soft: rgba(56, 189, 248, .14);
-      --accent-border: rgba(56, 189, 248, .35);
-      --ok: #34d399;
-      --ok-soft: rgba(52, 211, 153, .14);
-      --ok-border: rgba(52, 211, 153, .35);
-      --warn: #fbbf24;
-      --warn-soft: rgba(251, 191, 36, .14);
-      --warn-border: rgba(251, 191, 36, .35);
-      --danger: #f87171;
-      --danger-soft: rgba(248, 113, 113, .14);
-      --danger-border: rgba(248, 113, 113, .35);
-      --purple: #c084fc;
-      --purple-soft: rgba(192, 132, 252, .14);
-      --purple-border: rgba(192, 132, 252, .35);
-      --shadow-xs: 0 1px 3px rgba(0, 0, 0, .25);
-      --shadow-sm: 0 4px 16px rgba(0, 0, 0, .3);
-      --input-bg: #0e1420;
-      --code-bg: #0e1420;
-    }
-
-    * { box-sizing: border-box; }
-    html, body {
-      margin: 0; height: 100%; overflow: hidden;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Hiragino Sans GB", sans-serif;
-      background: var(--bg); color: var(--text); font-size: 13.5px; line-height: 1.5;
-      -webkit-font-smoothing: antialiased;
-      font-variant-numeric: tabular-nums;
-    }
-
-    /* 自定义柔和滚动条 */
-    ::-webkit-scrollbar { width: 6px; height: 6px; }
-    ::-webkit-scrollbar-track { background: transparent; }
-    ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
-    ::-webkit-scrollbar-thumb:hover { background: var(--muted); }
-
-    /* ==================== 顶栏 ==================== */
-    .topbar {
-      height: 56px; padding: 0 22px;
-      display: flex; align-items: center; justify-content: space-between; gap: 16px;
-      background: var(--bg-sidebar); border-bottom: 1px solid var(--border);
-      position: relative; z-index: 20;
-    }
-    .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
-    .brand-icon {
-      width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
-      background: linear-gradient(135deg, #2563eb 0%, #06b6d4 100%);
-      display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 16px;
-      box-shadow: 0 2px 10px rgba(37, 99, 235, .28);
-    }
-    .brand-title { font-weight: 700; font-size: 15px; letter-spacing: -0.01em; }
-    .brand-sub { font-size: 11.5px; color: var(--muted); margin-top: 1px; }
-    .top-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-
-    /* ==================== 主框架 ==================== */
-    .shell { display: grid; grid-template-columns: 216px minmax(0, 1fr); height: calc(100vh - 56px); min-height: 0; }
-    .sidebar {
-      background: var(--bg-sidebar); border-right: 1px solid var(--border);
-      padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; overflow-y: auto;
-    }
-    .nav-label {
-      font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: .04em;
-      padding: 12px 12px 6px; text-transform: uppercase;
-    }
-    .nav-item {
-      display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      padding: 9px 12px; border-radius: 9px; cursor: pointer;
-      color: var(--text-2); font-weight: 500; font-size: 13.5px;
-      transition: background .15s, color .15s; user-select: none; white-space: nowrap;
-    }
-    .nav-item:hover { background: var(--bg-hover); color: var(--text); }
-    .nav-item.active { background: var(--bg-active); color: var(--accent); font-weight: 600; }
-    .nav-left { display: flex; align-items: center; gap: 9px; }
-    .nav-ico { width: 18px; text-align: center; font-size: 14px; }
-
-    .main {
-      overflow-y: auto; padding: 22px 28px; min-height: 0; min-width: 0;
-    }
-    .tab-pane { display: none; width: 100%; max-width: 1520px; margin: 0 auto; }
-    .tab-pane.active { display: block; }
-
-    /* ==================== 通用组件 ==================== */
-    .card {
-      background: var(--bg-card); border: 1px solid var(--border);
-      border-radius: var(--radius-lg); padding: 18px 20px;
-      box-shadow: var(--shadow-xs);
-    }
-    .card-hd {
-      display: flex; align-items: center; justify-content: space-between; gap: 12px;
-      margin-bottom: 12px;
-    }
-    .card-title { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; letter-spacing: -0.01em; }
-    .card-desc { font-size: 12.5px; color: var(--muted); line-height: 1.55; margin-bottom: 14px; }
-    .subpanel {
-      background: var(--bg-subtle); border: 1px solid var(--border);
-      border-radius: var(--radius-md); padding: 14px 16px;
-    }
-
-    .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-    .row-nowrap { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
-    .col { display: flex; flex-direction: column; gap: 12px; }
-    .stack-sm { display: flex; flex-direction: column; gap: 8px; }
-    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-    .master-detail {
-      display: grid; grid-template-columns: 310px minmax(0, 1fr); gap: 18px;
-      align-items: start;
-    }
-    .sticky-list {
-      position: sticky; top: 0; max-height: calc(100vh - 102px);
-      display: flex; flex-direction: column; overflow: hidden;
-    }
-    .scroll-area { overflow-y: auto; min-height: 0; flex: 1; padding-right: 2px; }
-
-    /* 徽章与状态点 */
-    .pill {
-      display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px;
-      border-radius: 999px; font-size: 12px; font-weight: 500; white-space: nowrap;
-      border: 1px solid var(--border); background: var(--bg-subtle); color: var(--text-2);
-    }
-    .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
-    .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
-    .dot.off { background: var(--muted); }
-    .dot.danger { background: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
-
-    .badge {
-      display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
-      border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap;
-      border: 1px solid var(--border); background: var(--bg-subtle); color: var(--muted);
-    }
-    .badge.ok { background: var(--ok-soft); border-color: var(--ok-border); color: var(--ok); }
-    .badge.warn { background: var(--warn-soft); border-color: var(--warn-border); color: var(--warn); }
-    .badge.danger { background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger); }
-    .badge.accent { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
-    .badge.purple { background: var(--purple-soft); border-color: var(--purple-border); color: var(--purple); }
-
-    /* 按钮：绝不折行 */
-    .btn {
-      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      padding: 7px 14px; border-radius: var(--radius-sm);
-      border: 1px solid var(--border-strong); background: var(--bg-card); color: var(--text);
-      font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap; flex-shrink: 0;
-      transition: all .14s ease; font-family: inherit;
-    }
-    .btn:hover { background: var(--bg-hover); border-color: var(--muted); }
-    .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-    .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
-    .btn.ok { background: var(--ok-soft); border-color: var(--ok-border); color: var(--ok); font-weight: 600; }
-    .btn.ok:hover { filter: brightness(0.96); }
-    .btn.danger { background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger); font-weight: 600; }
-    .btn.danger:hover { filter: brightness(0.96); }
-    .btn.ghost { border-color: transparent; background: transparent; color: var(--muted); }
-    .btn.ghost:hover { background: var(--bg-hover); color: var(--text); }
-    .btn.sm { padding: 5px 10px; font-size: 12px; border-radius: 7px; }
-    .btn.xs { padding: 3px 8px; font-size: 11.5px; border-radius: 6px; }
-
-    /* 输入框与下拉：舒展耐看、聚焦清晰 */
-    input[type="text"], input[type="password"], input[type="number"], select, textarea {
-      background: var(--input-bg); border: 1px solid var(--border-strong); color: var(--text);
-      border-radius: 9px; padding: 8px 12px; min-height: 36px; font-size: 13px; outline: none;
-      font-family: inherit; transition: border-color .15s, box-shadow .15s, background .15s;
-    }
-    input[type="text"]:hover, input[type="password"]:hover, input[type="number"]:hover, select:hover {
-      border-color: var(--muted);
-    }
-    input:focus, select:focus, textarea:focus {
-      border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft);
-    }
-    select { cursor: pointer; padding-right: 26px; }
-    code, .mono {
-      font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px;
-      background: var(--code-bg); padding: 2px 6px; border-radius: 5px;
-    }
-    .muted { color: var(--muted); font-size: 12.5px; }
-
-    /* ==================== 3 列宿主选择卡片 ==================== */
-    .host-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-    .host-card {
-      border: 1.5px solid var(--border); border-radius: var(--radius-md);
-      background: var(--bg-subtle); padding: 14px 15px;
-      display: flex; flex-direction: column; justify-content: space-between; gap: 10px;
-      transition: border-color .15s, background .15s, box-shadow .15s;
-    }
-    .host-card:hover { border-color: var(--border-strong); }
-    .host-card.active {
-      border-color: var(--accent); background: var(--accent-soft);
-      box-shadow: 0 2px 10px rgba(37, 99, 235, .08);
-    }
-    .host-card-title { font-weight: 700; font-size: 13.5px; display: flex; align-items: center; gap: 6px; }
-    .host-card-desc { font-size: 12px; color: var(--muted); line-height: 1.45; }
-
-    /* ==================== 标签芯片输入框（唤醒词 / 话题词） ==================== */
-    .setting-row.vertical { flex-direction: column; align-items: stretch; gap: 10px; }
-    .setting-row.vertical .setting-head {
-      display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
-    }
-    .tag-editor {
-      display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
-      padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border-strong);
-      background: var(--input-bg); min-height: 44px; transition: border-color .15s, box-shadow .15s;
-    }
-    .tag-editor:focus-within {
-      border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft);
-    }
-    .tag-chip {
-      display: inline-flex; align-items: center; gap: 5px;
-      padding: 4px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 500;
-      background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border);
-    }
-    .tag-chip button {
-      border: none; background: none; color: inherit; cursor: pointer;
-      padding: 0 2px; font-size: 13px; line-height: 1; opacity: .75;
-    }
-    .tag-chip button:hover { opacity: 1; }
-    .tag-input-inline {
-      border: none !important; box-shadow: none !important; background: transparent !important;
-      padding: 4px 6px !important; min-height: 28px !important; flex: 1; min-width: 150px;
-      font-size: 13px;
-    }
-
-    /* ==================== DSS 统一风格 MCP 连接配置面板 ==================== */
-    .mcp-code-box {
-      margin: 0; padding: 16px 18px; border-radius: 12px;
-      background: #141821; color: #e2e8f0; border: 1px solid rgba(148, 163, 184, .18);
-      font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-      font-size: 12.5px; line-height: 1.65; overflow-x: auto; white-space: pre;
-    }
-    [data-theme="light"] .mcp-code-box {
-      background: #181c24; color: #eef2f7; border-color: #262c38;
-    }
-    .mcp-tool-grid {
-      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
-    }
-    .mcp-tool-card {
-      padding: 11px 14px; border-radius: 10px; border: 1px solid var(--border);
-      background: var(--bg-subtle); display: flex; flex-direction: column; gap: 4px;
-    }
-    .mcp-tool-name {
-      font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; font-weight: 700;
-      color: var(--accent);
-    }
-    @media (max-width: 1100px) {
-      .host-grid, .mcp-tool-grid { grid-template-columns: 1fr; }
-    }
-
-    /* ==================== 四步引导卡片 ==================== */
-    .step-card {
-      background: var(--bg-card); border: 1px solid var(--border);
-      border-radius: var(--radius-lg); padding: 16px 18px;
-      display: flex; flex-direction: column; gap: 6px; cursor: pointer;
-      transition: transform .14s, border-color .14s, box-shadow .14s;
-    }
-    .step-card:hover { transform: translateY(-2px); border-color: var(--accent-border); box-shadow: var(--shadow-sm); }
-    .step-card.done { border-color: var(--ok-border); }
-    .step-num {
-      width: 24px; height: 24px; border-radius: 7px; font-size: 12px; font-weight: 700;
-      display: grid; place-items: center; background: var(--accent-soft); color: var(--accent);
-    }
-    .step-card.done .step-num { background: var(--ok-soft); color: var(--ok); }
-
-    /* ==================== 列表项（账号 / 会话） ==================== */
-    .list-item {
-      padding: 11px 12px; border-radius: var(--radius-md);
-      border: 1px solid transparent; background: transparent;
-      cursor: pointer; transition: all .12s;
-    }
-    .list-item:hover { background: var(--bg-hover); }
-    .list-item.selected {
-      background: var(--bg-active); border-color: var(--accent-border);
-    }
-    .star-btn {
-      background: none; border: none; padding: 2px 4px; cursor: pointer; font-size: 14px;
-      color: var(--muted); line-height: 1; transition: transform .12s;
-    }
-    .star-btn:hover { transform: scale(1.15); }
-    .star-btn.on { color: #f59e0b; }
-
-    /* ==================== 分段子导航（Subtabs） ==================== */
-    .seg-tabs {
-      display: inline-flex; gap: 4px; padding: 4px; border-radius: 10px;
-      background: var(--bg-subtle); border: 1px solid var(--border);
-    }
-    .seg-tab {
-      padding: 6px 14px; border-radius: 7px; font-size: 12.5px; font-weight: 500;
-      color: var(--muted); cursor: pointer; white-space: nowrap; transition: all .14s;
-      user-select: none;
-    }
-    .seg-tab:hover { color: var(--text); }
-    .seg-tab.active {
-      background: var(--bg-card); color: var(--text); font-weight: 600;
-      box-shadow: var(--shadow-xs);
-    }
-
-    /* ==================== Linear / macOS 风格设置行（告别拥挤表格！） ==================== */
-    .settings-group {
-      border: 1px solid var(--border); border-radius: var(--radius-md);
-      overflow: hidden; background: var(--bg-card);
-    }
-    .setting-row {
-      display: flex; align-items: center; justify-content: space-between; gap: 20px;
-      padding: 14px 18px; border-bottom: 1px solid var(--border);
-      transition: background .12s;
-    }
-    .setting-row:last-child { border-bottom: none; }
-    .setting-row:hover { background: var(--bg-subtle); }
-    .setting-info { min-width: 0; flex: 1; }
-    .setting-label {
-      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-      font-weight: 600; font-size: 13.5px; color: var(--text);
-    }
-    .setting-desc { font-size: 12px; color: var(--muted); margin-top: 3px; line-height: 1.45; }
-    .setting-warn {
-      display: inline-flex; align-items: center; gap: 5px; margin-top: 6px;
-      padding: 3px 9px; border-radius: 6px; font-size: 11.5px;
-      background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn-border);
-    }
-    .setting-ctrl {
-      display: flex; align-items: center; gap: 8px; flex-shrink: 0; white-space: nowrap;
-    }
-
-    /* 折叠高级区 */
-    details.fold {
-      border: 1px solid var(--border); border-radius: var(--radius-md);
-      background: var(--bg-subtle); overflow: hidden;
-    }
-    details.fold summary {
-      padding: 10px 14px; cursor: pointer; font-size: 12.5px; font-weight: 600;
-      color: var(--text-2); user-select: none; list-style: none;
-      display: flex; align-items: center; justify-content: space-between;
-    }
-    details.fold summary::after { content: "▸"; color: var(--muted); transition: transform .15s; }
-    details.fold[open] summary::after { transform: rotate(90deg); }
-    details.fold .fold-body { padding: 12px 14px 14px; border-top: 1px solid var(--border); }
-
-    /* ==================== 表情包全宽方格画廊（绝不裁切 + 悬浮快捷操作） ==================== */
-    .sticker-grid {
-      display: grid; grid-template-columns: repeat(auto-fill, minmax(146px, 1fr)); gap: 12px;
-    }
-    .sticker-card {
-      position: relative; border: 1px solid var(--border); border-radius: 12px;
-      background: var(--bg-subtle); padding: 8px; display: flex; flex-direction: column; gap: 7px;
-      transition: border-color .14s, transform .14s, box-shadow .14s;
-    }
-    .sticker-card:hover {
-      border-color: var(--accent-border); transform: translateY(-1px); box-shadow: var(--shadow-xs);
-    }
-    .sticker-card.picked {
-      border-color: var(--accent); background: var(--accent-soft);
-    }
-    .sticker-thumb {
-      position: relative; width: 100%; aspect-ratio: 1 / 1; border-radius: 9px;
-      background: var(--bg-card); border: 1px solid var(--border);
-      display: flex; align-items: center; justify-content: center;
-      padding: 8px; overflow: hidden; font-size: 32px;
-    }
-    .sticker-thumb img {
-      max-width: 100%; max-height: 100%; width: auto; height: auto;
-      object-fit: contain; display: block;
-    }
-    .sticker-actions {
-      position: absolute; top: 6px; right: 6px; display: flex; gap: 4px;
-      opacity: 0; transition: opacity .14s; z-index: 2;
-    }
-    .sticker-card:hover .sticker-actions { opacity: 1; }
-    .sticker-act-btn {
-      border: 1px solid var(--border-strong); background: var(--bg-card); color: var(--text);
-      border-radius: 6px; padding: 3px 6px; font-size: 11px; cursor: pointer;
-      box-shadow: var(--shadow-xs); line-height: 1.2;
-    }
-    .sticker-act-btn:hover { border-color: var(--accent); color: var(--accent); }
-    .sticker-act-btn.del:hover { border-color: var(--danger); color: var(--danger); }
-    .sticker-check {
-      position: absolute; top: 7px; left: 7px; z-index: 3; width: 16px; height: 16px; cursor: pointer;
-    }
-    .sticker-meta { min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 0 2px; }
-    .sticker-name {
-      font-size: 12.5px; font-weight: 600; color: var(--text);
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-    }
-    .sticker-sub {
-      display: flex; align-items: center; justify-content: space-between; gap: 6px;
-      font-size: 11px; color: var(--muted);
-    }
-    .pager-bar {
-      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-      padding-top: 12px; border-top: 1px solid var(--border); margin-top: 4px;
-    }
-    .stk-group-pills {
-      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-    }
-    .stk-pill {
-      display: inline-flex; align-items: center; gap: 5px;
-      border: 1px solid var(--border); background: var(--bg-subtle); color: var(--text-secondary);
-      border-radius: 999px; padding: 4px 11px; font-size: 12px; font-weight: 500;
-      cursor: pointer; transition: all .14s;
-    }
-    .stk-pill:hover { border-color: var(--accent-border); color: var(--text); }
-    .stk-pill.active {
-      background: var(--accent); border-color: var(--accent); color: #fff;
-    }
-    .stk-pill .cnt {
-      font-size: 11px; opacity: .78; font-variant-numeric: tabular-nums;
-    }
-
-    /* ==================== 实时消息流 & 运行记录 ==================== */
-    .stream-container {
-      height: calc(100vh - 230px); min-height: 360px; overflow-y: auto;
-      display: flex; flex-direction: column; gap: 8px; padding: 4px 2px;
-    }
-    .stream-row {
-      display: grid; grid-template-columns: 74px 140px minmax(0, 1fr) auto; gap: 12px; align-items: start;
-      padding: 10px 14px; border-radius: var(--radius-md);
-      border: 1px solid var(--border); background: var(--bg-card);
-    }
-    .stream-row.out { border-left: 3px solid var(--accent); background: var(--bg-subtle); }
-    .stream-row.in { border-left: 3px solid var(--ok); }
-    .stream-row.system { border-left: 3px solid var(--warn); }
-
-    .log-table { width: 100%; border-collapse: collapse; }
-    .log-table th, .log-table td {
-      text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); font-size: 12.5px;
-    }
-    .log-table th { color: var(--muted); font-weight: 600; font-size: 12px; background: var(--bg-subtle); }
-    .log-table tr:last-child td { border-bottom: none; }
-
-    /* 工具芯片 */
-    .chip-wrap { display: flex; flex-wrap: wrap; gap: 6px; }
-    .code-box {
-      display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 7px;
-      font-family: ui-monospace, Consolas, monospace; font-weight: 700; letter-spacing: .06em;
-      background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border);
-    }
-
-    /* 响应式 */
-    @media (max-width: 1100px) {
-      .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .grid-2, .master-detail { grid-template-columns: 1fr; }
-      .sticky-list { position: static; max-height: none; }
-    }
-    @media (max-width: 780px) {
-      .shell { grid-template-columns: 1fr; }
-      .sidebar { flex-direction: row; overflow-x: auto; border-right: none; border-bottom: 1px solid var(--border); padding: 8px; }
-      .nav-label { display: none; }
-      .main { padding: 16px; }
-      .setting-row { flex-direction: column; align-items: flex-start; }
-      .stream-row { grid-template-columns: 1fr; gap: 6px; }
-    }
-  </style>
+  <script src="/nexus.js"></script>
+  <link rel="stylesheet" href="/bridge.css" />
 </head>
 <body>
-  <!-- ==================== 顶部栏 ==================== -->
-  <header class="topbar">
-    <div class="brand">
-      <div class="brand-icon">✦</div>
-      <div>
-        <div class="brand-title">DSS-QQ-Bridge</div>
-        <div class="brand-sub">QQ 桥接控制台 · 宿主工作区直绑 · 一切以 Agent 为中心</div>
-      </div>
-    </div>
     <div class="top-actions">
-      <span class="pill" id="host-pill"><span class="dot off"></span> 尚未接入账号</span>
-      <button class="btn sm" id="theme-btn" onclick="toggleTheme()">🌙 暗色</button>
-      <button class="btn danger sm" id="emergency-btn" onclick="toggleGlobalSwitch()">⏸ 全局急停</button>
+      <span id="host-pill"><span class="dot off"></span> 尚未接入账号</span>
+      <button class="btn danger sm" id="emergency-btn" onclick="toggleGlobalSwitch()">全局急停</button>
     </div>
-  </header>
-
-  <div class="shell">
-    <!-- ==================== 极简 5 项左侧导航 ==================== -->
-    <nav class="sidebar">
-      <div class="nav-label">核心工作台</div>
-      <div class="nav-item active" data-tab="overview" onclick="switchTab('overview')">
-        <span class="nav-left"><span class="nav-ico">🧭</span>概览与向导</span>
-        <span class="badge warn" id="nav-approval-count" style="display:none">0</span>
-      </div>
-      <div class="nav-item" data-tab="accounts" onclick="switchTab('accounts')">
-        <span class="nav-left"><span class="nav-ico">🧩</span>账号与工作区</span>
-        <span class="badge" id="nav-account-count">0</span>
-      </div>
-      <div class="nav-item" data-tab="sessions" onclick="switchTab('sessions')">
-        <span class="nav-left"><span class="nav-ico">💬</span>会话与规则</span>
-        <span class="badge ok" id="nav-session-count">0</span>
-      </div>
-
-      <div class="nav-label">能力与监控</div>
-      <div class="nav-item" data-tab="tools" onclick="switchTab('tools')">
-        <span class="nav-left"><span class="nav-ico">🧰</span>QQ 工具与表情</span>
-      </div>
-      <div class="nav-item" data-tab="monitor" onclick="switchTab('monitor')">
-        <span class="nav-left"><span class="nav-ico">📡</span>实时流与日志</span>
-      </div>
-    </nav>
-
-    <!-- ==================== 主内容区 ==================== -->
-    <main class="main">
-
+    <div id="pages" hidden>
       <!-- ==================== 1. 概览与向导 ==================== -->
       <section class="tab-pane active" id="tab-overview">
-        <div class="col" style="gap:18px;">
-          <div class="grid-4" id="onboarding-steps"></div>
-
-          <div class="grid-2">
+        <div class="dss-canvas">
+          <section class="dss-section-block">
+            <div class="dss-section-label"><h3>接入步骤</h3></div>
+            <div class="dss-setting-list" id="onboarding-steps"></div>
+          </section>
+          <div class="dss-equal-grid-2">
             <div class="card col">
               <div class="card-hd" style="margin-bottom:0;">
-                <div class="card-title">🔗 连接与会话拓扑</div>
-                <button class="btn xs" onclick="syncBrowserTimezone()" id="tz-btn">🕒 时区：--</button>
+                <div class="card-title">连接与会话拓扑</div>
+                <button class="btn xs" onclick="syncBrowserTimezone()" id="tz-btn">时区：--</button>
               </div>
               <div id="ov-topology" class="stack-sm"></div>
             </div>
 
             <div class="card col">
               <div class="card-hd" style="margin-bottom:0;">
-                <div class="card-title">📩 待批复的群开放申请</div>
+                <div class="card-title">待批复的群开放申请</div>
               </div>
               <div class="muted">当已核实的本人在未开放群里发 <code>@机器人 /申请开放本群</code> 时，申请会出现在这里，一键同意并套用模板。</div>
               <div id="approvals-list" class="stack-sm"></div>
@@ -595,11 +59,11 @@
               <input type="text" id="new-acc-remark" placeholder="账号备注（如 星见·主号）" />
               <input type="text" id="new-acc-name" placeholder="机器人名字（如 星见）" />
               <input type="text" id="new-acc-botid" placeholder="机器人 QQ 号或 AppID" />
-              <select id="new-acc-adapter">
+              <select id="new-acc-adapter" aria-label="QQ 接入方式">
                 <option value="onebot-v11">外部 OneBot v11（NapCat / SnowLuma）</option>
                 <option value="official-qq-sdk">腾讯官方 QQ 机器人 SDK</option>
               </select>
-              <select id="new-acc-driver">
+              <select id="new-acc-driver" aria-label="桌面宿主">
                 <option value="dsh-desktop-connector">DSH Desktop（推荐）</option>
                 <option value="codex-real-app-server">Codex Desktop</option>
               </select>
@@ -613,7 +77,7 @@
           <!-- 右栏：当前账号三步清晰配置 -->
           <div class="col">
             <div id="account-empty-hint" class="card" style="display:none;text-align:center;padding:56px 24px;">
-              <div style="font-size:32px;margin-bottom:8px;">🤖</div>
+
               <div style="font-size:16px;font-weight:700;margin-bottom:6px;">还没有登记 QQ 机器人账号</div>
               <div class="muted" style="margin-bottom:16px;">点击左侧「+ 添加」建一个账号，再依次完成 ① 连 QQ → ② 选宿主工作区 → ③ 绑本人 QQ。</div>
               <button class="btn primary" onclick="toggleAddAccountForm()">+ 添加第一个 QQ 账号</button>
@@ -630,8 +94,8 @@
                   <div class="muted" id="acc-sub" style="margin-top:3px;"></div>
                 </div>
                 <div class="row">
-                  <button class="btn sm" id="btn-reconnect-saved" onclick="reconnectSaved()">🔄 一键重连</button>
-                  <button class="btn sm" onclick="syncAccountRoster()">📋 同步好友和群</button>
+                  <button class="btn sm" id="btn-reconnect-saved" onclick="reconnectSaved()">一键重连</button>
+                  <button class="btn sm" onclick="syncAccountRoster()">同步好友和群</button>
                   <button class="btn sm" id="btn-toggle-acc-pause" onclick="toggleAccountPause()">暂停</button>
                   <button class="btn danger sm" onclick="removeCurrentAccount()">删除账号</button>
                 </div>
@@ -658,7 +122,7 @@
                   <div class="row" style="justify-content:space-between;">
                     <div class="row">
                       <span class="muted">媒体投递：</span>
-                      <select id="ob-media">
+                      <select id="ob-media" aria-label="媒体投递方式">
                         <option value="upload-base64">直接上传 / Base64（跨容器/远程推荐）</option>
                         <option value="local-path">本机路径直传（同机最快）</option>
                       </select>
@@ -695,7 +159,7 @@
                 <div class="muted">每个 QQ 账号选一个默认宿主；<strong>如需同时用多个宿主</strong>，既可再添加 QQ 账号分别绑不同宿主，也可去「会话与规则 → 宿主会话」给单个群/私聊单独指定宿主。</div>
 
                 <!-- 2 列并排桌面端宿主选择卡片（DSH Desktop / Codex Desktop） -->
-                <div class="host-grid" id="driver-cards" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr));"></div>
+                <div class="host-grid" id="driver-cards"></div>
                 <div id="migration-preview-box" class="subpanel muted" style="display:none;"></div>
 
                 <!-- 统一桌面端工作区选择区（DSH Desktop 与 Codex Desktop 均支持直接拉取真实工作区） -->
@@ -704,13 +168,13 @@
                     <span>当前工作区：<strong id="acc-ws-current" style="color:var(--accent);">--</strong></span>
                     <div class="row">
                       <span id="ws-fetch-status" class="muted"></span>
-                      <button class="btn primary sm" onclick="loadRemoteHostWorkspaces()">🔄 拉取工作区</button>
-                      <button class="btn sm" id="btn-probe-active-host" onclick="probeActiveHost()">🔍 探测桌面端</button>
+                      <button class="btn primary sm" onclick="loadRemoteHostWorkspaces()">拉取工作区</button>
+                      <button class="btn sm" id="btn-probe-active-host" onclick="probeActiveHost()">探测桌面端</button>
                     </div>
                   </div>
                   <div class="row">
-                    <select id="host-ws-select" style="flex:1;" onchange="pickHostWorkspace()">
-                      <option value="">点击「🔄 拉取工作区」获取当前桌面端真实工作区...</option>
+                    <select id="host-ws-select" aria-label="宿主工作区" style="flex:1;" onchange="pickHostWorkspace()">
+                      <option value="">点击「拉取工作区」获取当前桌面端真实工作区...</option>
                     </select>
                     <button class="btn primary sm" onclick="saveSelectedHostWorkspace()">应用工作区</button>
                   </div>
@@ -725,7 +189,7 @@
                       <div id="host-cfg-dsh-connector" class="col">
                         <div class="row">
                           <span class="muted">DSH 接入器：</span>
-                          <input type="text" id="real-dshc-url" value="http://127.0.0.1:3790" style="width:200px;" />
+                          <input type="text" id="real-dshc-url" aria-label="DSH 接入器地址" value="http://127.0.0.1:3790" style="width:200px;" />
                           <input type="password" id="real-dshc-token" placeholder="Token（可选）" style="width:140px;" />
                           <button class="btn sm" onclick="saveRealDriver('dshConnector')">保存</button>
                         </div>
@@ -766,7 +230,7 @@
 
               <!-- 折叠卡片：账号级默认设置（私聊 / 群聊） -->
               <details class="fold">
-                <summary>⚙️ 账号级默认设置（本账号下私聊 / 群聊的全局初始偏好）</summary>
+                <summary>账号级默认设置（本账号下私聊 / 群聊的全局初始偏好）</summary>
                 <div class="fold-body col">
                   <div class="muted">只影响仍在「跟随账号默认」的会话，不会覆盖已单独设置或套用模板的群。</div>
                   <div class="grid-2">
@@ -774,7 +238,7 @@
                       <strong style="font-size:13px;">群聊默认规则</strong>
                       <div class="row" style="justify-content:space-between;">
                         <span class="muted">群内参与方式</span>
-                        <select id="def-grp-mode">
+                        <select id="def-grp-mode" aria-label="群内参与方式">
                           <option value="continuous">连续交流</option>
                           <option value="mention">点名回应</option>
                           <option value="natural">自然参与</option>
@@ -783,19 +247,19 @@
                       </div>
                       <div class="row" style="justify-content:space-between;">
                         <span class="muted">触发自动贴表情</span>
-                        <select id="def-grp-react"><option value="true">开启</option><option value="false">关闭</option></select>
+                        <select id="def-grp-react" aria-label="群聊自动贴表情"><option value="true">开启</option><option value="false">关闭</option></select>
                       </div>
                       <div class="row" style="justify-content:space-between;">
                         <span class="muted">长文字策略</span>
-                        <select id="def-grp-long"><option value="single">整条优先</option><option value="segmented">按语义分段</option></select>
+                        <select id="def-grp-long" aria-label="群聊长文字策略"><option value="single">整条优先</option><option value="segmented">按语义分段</option></select>
                       </div>
                       <div class="row" style="justify-content:space-between;">
                         <span class="muted">入站图片多模态</span>
-                        <select id="def-grp-vision"><option value="true">开启</option><option value="false">关闭</option></select>
+                        <select id="def-grp-vision" aria-label="群聊入站图片多模态"><option value="true">开启</option><option value="false">关闭</option></select>
                       </div>
                       <div class="row" style="justify-content:space-between;">
                         <span class="muted">每分钟限频（0=不限）</span>
-                        <input type="number" id="def-grp-rate" min="0" max="60" style="width:76px;" />
+                        <input type="number" id="def-grp-rate" aria-label="群聊每分钟限频" min="0" max="60" style="width:76px;" />
                       </div>
                     </div>
 
@@ -803,23 +267,23 @@
                       <strong style="font-size:13px;">私聊默认规则</strong>
                       <div class="row" style="justify-content:space-between;">
                         <span class="muted">触发自动贴表情</span>
-                        <select id="def-pri-react"><option value="true">开启</option><option value="false">关闭</option></select>
+                        <select id="def-pri-react" aria-label="私聊自动贴表情"><option value="true">开启</option><option value="false">关闭</option></select>
                       </div>
                       <div class="row" style="justify-content:space-between;">
                         <span class="muted">长文字策略</span>
-                        <select id="def-pri-long"><option value="single">整条优先</option><option value="segmented">按语义分段</option></select>
+                        <select id="def-pri-long" aria-label="私聊长文字策略"><option value="single">整条优先</option><option value="segmented">按语义分段</option></select>
                       </div>
                       <div class="row" style="justify-content:space-between;">
                         <span class="muted">多步骤先发过渡句</span>
-                        <select id="def-pri-multi"><option value="true">开启</option><option value="false">关闭</option></select>
+                        <select id="def-pri-multi" aria-label="私聊多步骤先发过渡句"><option value="true">开启</option><option value="false">关闭</option></select>
                       </div>
                       <div class="row" style="justify-content:space-between;">
                         <span class="muted">入站图片多模态</span>
-                        <select id="def-pri-vision"><option value="true">开启</option><option value="false">关闭</option></select>
+                        <select id="def-pri-vision" aria-label="私聊入站图片多模态"><option value="true">开启</option><option value="false">关闭</option></select>
                       </div>
                       <div class="row" style="justify-content:space-between;">
                         <span class="muted">连发基础停顿（秒）</span>
-                        <input type="number" id="def-pri-wait" min="0" max="15" style="width:76px;" />
+                        <input type="number" id="def-pri-wait" aria-label="私聊连发基础停顿秒数" min="0" max="15" style="width:76px;" />
                       </div>
                     </div>
                   </div>
@@ -848,17 +312,17 @@
               <div class="card-title">好友与群</div>
               <button class="btn xs" onclick="toggleBatchMode()" id="btn-batch-mode">批量勾选</button>
             </div>
-            <input type="text" id="sess-search" placeholder="🔍 搜索名称、备注、分组或号码..." oninput="renderSessionList()" />
+            <input type="text" id="sess-search" placeholder="搜索名称、备注、分组或号码..." oninput="renderSessionList()" />
             <div class="row" style="gap:6px;">
-              <select id="sess-filter" style="flex:1;" onchange="renderSessionList()">
+              <select id="sess-filter" aria-label="筛选会话" style="flex:1;" onchange="renderSessionList()">
                 <option value="all">全部会话</option>
-                <option value="fav">⭐ 仅收藏</option>
+                <option value="fav">仅收藏</option>
                 <option value="open">已开放</option>
                 <option value="closed">未开放</option>
                 <option value="group">仅群聊</option>
                 <option value="private">仅私聊</option>
               </select>
-              <select id="sess-group-filter" style="flex:1;" onchange="renderSessionList()">
+              <select id="sess-group-filter" aria-label="筛选会话分组" style="flex:1;" onchange="renderSessionList()">
                 <option value="">全部分组</option>
               </select>
             </div>
@@ -870,7 +334,7 @@
                 <button class="btn xs ghost" onclick="selectAllVisibleSessions()">全选当前</button>
               </div>
               <div class="row" style="gap:6px;">
-                <select id="batch-tpl-select" style="flex:1;">
+                <select id="batch-tpl-select" aria-label="批量套用模板" style="flex:1;">
                   <option value="">模板：保持不变</option>
                   <option value="close-group">套用：熟人群聊</option>
                   <option value="normal-group">套用：普通群聊</option>
@@ -892,7 +356,7 @@
           <!-- 右栏：当前会话详情（干净的 Setting Rows） -->
           <div class="col">
             <div id="session-empty-hint" class="card" style="display:none;text-align:center;padding:56px 24px;">
-              <div style="font-size:32px;margin-bottom:8px;">💬</div>
+
               <div style="font-size:16px;font-weight:700;margin-bottom:6px;">暂无 QQ 会话</div>
               <div class="muted">先去「账号与工作区」连接 OneBot 或官方 QQ，点击「同步好友和群」后，这里就会列出所有好友与群。</div>
             </div>
@@ -902,13 +366,15 @@
               <div class="row" style="justify-content:space-between;align-items:flex-start;">
                 <div class="stack-sm" style="gap:4px;">
                   <div class="row">
-                    <button class="star-btn" id="sess-fav-btn" onclick="toggleSessionFavorite()" title="收藏置顶">☆</button>
+                    <button class="star-btn" id="sess-fav-btn" onclick="toggleSessionFavorite()" title="收藏置顶" aria-label="收藏置顶" aria-pressed="false">
+                      <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path id="favorite-path" d="M12 2l3 6.5 7 1-5 5 1.2 7L12 18l-6.2 3.5 1.2-7-5-5 7-1z"/></svg>
+                    </button>
                     <strong id="sess-title" style="font-size:17px;">--</strong>
                     <span class="badge" id="sess-type-badge">--</span>
                   </div>
                   <div class="row" style="gap:6px;">
-                    <input type="text" id="sess-remark-in" placeholder="加个本机备注名..." style="width:160px;padding:4px 8px;font-size:12px;" onchange="saveSessionMeta()" />
-                    <input type="text" id="sess-grouptag-in" placeholder="分组标签（如 常用群）" style="width:150px;padding:4px 8px;font-size:12px;" onchange="saveSessionMeta()" />
+                    <input type="text" id="sess-remark-in" placeholder="加个本机备注名..." style="width:160px;" onchange="saveSessionMeta()" />
+                    <input type="text" id="sess-grouptag-in" placeholder="分组标签（如 常用群）" style="width:150px;" onchange="saveSessionMeta()" />
                     <span class="muted mono" id="sess-id-label"></span>
                   </div>
                 </div>
@@ -928,12 +394,12 @@
 
               <!-- 分段子导航 -->
               <div class="row" style="justify-content:space-between;">
-                <div class="seg-tabs">
-                  <div class="seg-tab active" data-subtab="binding" onclick="switchSessSubtab('binding')">🔗 宿主会话</div>
-                  <div class="seg-tab" data-subtab="pacing" onclick="switchSessSubtab('pacing')">⚡ 接话与节奏</div>
-                  <div class="seg-tab" data-subtab="express" onclick="switchSessSubtab('express')">🎙️ 回复与理解</div>
-                  <div class="seg-tab" data-subtab="perms" onclick="switchSessSubtab('perms')">🛡️ 权限与名单</div>
-                  <div class="seg-tab" data-subtab="preview" onclick="switchSessSubtab('preview')">🧪 规则模拟</div>
+                <div class="dss-choice-options" role="group" aria-label="会话设置">
+                  <button type="button" class="seg-tab active" aria-pressed="true" data-subtab="binding" onclick="switchSessSubtab('binding')">宿主会话</button>
+                  <button type="button" class="seg-tab" aria-pressed="false" data-subtab="pacing" onclick="switchSessSubtab('pacing')">接话与节奏</button>
+                  <button type="button" class="seg-tab" aria-pressed="false" data-subtab="express" onclick="switchSessSubtab('express')">回复与理解</button>
+                  <button type="button" class="seg-tab" aria-pressed="false" data-subtab="perms" onclick="switchSessSubtab('perms')">权限与名单</button>
+                  <button type="button" class="seg-tab" aria-pressed="false" data-subtab="preview" onclick="switchSessSubtab('preview')">规则模拟</button>
                 </div>
               </div>
 
@@ -947,10 +413,10 @@
       <section class="tab-pane" id="tab-tools">
         <div class="col" style="gap:16px;">
           <div class="row" style="justify-content:space-between;">
-            <div class="seg-tabs">
-              <div class="seg-tab active" data-tooltab="stickers" onclick="switchToolTab('stickers')">🖼️ 自定义表情包库 <span class="badge" id="tool-sticker-count" style="margin-left:4px;">0</span></div>
-              <div class="seg-tab" data-tooltab="mcp" onclick="switchToolTab('mcp')">🧰 Agent MCP 连接（12 个工具）</div>
-              <div class="seg-tab" data-tooltab="asr" onclick="switchToolTab('asr')">🎤 语音入站转写（ASR 兜底）</div>
+            <div class="dss-choice-options" role="group" aria-label="QQ 工具">
+              <button type="button" class="seg-tab active" aria-pressed="true" data-tooltab="stickers" onclick="switchToolTab('stickers')">自定义表情包库 <span class="badge" id="tool-sticker-count" style="margin-left:4px;">0</span></button>
+              <button type="button" class="seg-tab" aria-pressed="false" data-tooltab="mcp" onclick="switchToolTab('mcp')">Agent MCP 连接（12 个工具）</button>
+              <button type="button" class="seg-tab" aria-pressed="false" data-tooltab="asr" onclick="switchToolTab('asr')">语音入站转写（ASR 兜底）</button>
             </div>
           </div>
 
@@ -958,15 +424,15 @@
           <div id="tool-pane-stickers" class="card col" style="gap:14px;">
             <div class="row" style="justify-content:space-between;align-items:flex-start;">
               <div>
-                <div class="card-title" style="font-size:16px;">🖼️ 自定义 QQ 表情包库</div>
+                <div class="card-title" style="font-size:16px;">自定义 QQ 表情包库</div>
                 <div class="muted" style="margin-top:3px;"><strong>100% 本机离线、自动按内容去重</strong>：支持多选本机图片或选整个文件夹批量导入；聊天中 Agent 看到喜欢的 QQ 表情也会自主判断收藏。</div>
               </div>
               <div class="row" style="gap:8px;">
-                <button class="btn primary sm" onclick="document.getElementById('stk-files-picker').click()">📤 批量选图</button>
-                <button class="btn sm" onclick="document.getElementById('stk-dir-picker').click()">📂 选文件夹导入</button>
-                <button class="btn sm" onclick="runAutoGroupStickers()" title="按表情文件名和子目录自动归类情绪分组">✨ 自动分组</button>
-                <button class="btn sm" onclick="openStickersFolder()" title="在系统文件管理器中打开表情库本地存储文件夹">🗂️ 打开文件夹</button>
-                <button class="btn sm" id="btn-stk-batch" onclick="toggleStickerBatchMode()">☑ 批量管理</button>
+                <button class="btn primary sm" onclick="document.getElementById('stk-files-picker').click()">批量选图</button>
+                <button class="btn sm" onclick="document.getElementById('stk-dir-picker').click()">选文件夹导入</button>
+                <button class="btn sm" onclick="runAutoGroupStickers()" title="按表情文件名和子目录自动归类情绪分组">自动分组</button>
+                <button class="btn sm" onclick="openStickersFolder()" title="在系统文件管理器中打开表情库本地存储文件夹">▤打开文件夹</button>
+                <button class="btn sm" id="btn-stk-batch" onclick="toggleStickerBatchMode()">批量管理</button>
               </div>
             </div>
             <input type="file" id="stk-files-picker" accept="image/png,image/jpeg,image/gif,image/webp" multiple style="display:none;" onchange="handleLocalStickerUpload(this.files, false)" />
@@ -977,15 +443,15 @@
             <!-- 筛选、搜索、每页条数工具栏 -->
             <div class="row" style="justify-content:space-between;">
               <div class="row" style="flex:1;min-width:260px;">
-                <input type="text" id="stk-search" placeholder="🔍 搜索表情名、标签或情绪..." style="flex:1;max-width:340px;" oninput="STK_PAGE=1;renderStickerGallery()" />
-                <select id="stk-emotion-filter" onchange="STK_PAGE=1;renderTools()">
+                <input type="text" id="stk-search" placeholder="搜索表情名、标签或情绪..." style="flex:1;max-width:340px;" oninput="STK_PAGE=1;renderStickerGallery()" />
+                <select id="stk-emotion-filter" aria-label="筛选表情情绪" onchange="STK_PAGE=1;renderTools()">
                   <option value="">全部情绪分类</option>
                 </select>
                 <span class="muted" id="stk-filter-summary"></span>
               </div>
               <div class="row">
                 <span class="muted">每页显示：</span>
-                <select id="stk-page-size" onchange="STK_PAGE_SIZE=Number(this.value);STK_PAGE=1;renderStickerGallery()">
+                <select id="stk-page-size" aria-label="每页显示表情数量" onchange="STK_PAGE_SIZE=Number(this.value);STK_PAGE=1;renderStickerGallery()">
                   <option value="24" selected>24 张</option>
                   <option value="48">48 张</option>
                   <option value="96">96 张</option>
@@ -1004,8 +470,8 @@
                 <button class="btn xs ghost" onclick="STK_SELECTED.clear();renderStickerGallery()">清空选择</button>
               </div>
               <div class="row">
-                <button class="btn xs" onclick="batchRetagStickers()">🏷️ 批量改情绪标签</button>
-                <button class="btn xs danger" onclick="batchDeleteStickers()">🗑️ 批量删除所选</button>
+                <button class="btn xs" onclick="batchRetagStickers()">批量改情绪标签</button>
+                <button class="btn xs danger" onclick="batchDeleteStickers()">批量删除所选</button>
               </div>
             </div>
 
@@ -1016,13 +482,13 @@
             <div id="stk-pager" class="pager-bar"></div>
 
             <details class="fold" style="margin-top:4px;">
-              <summary>📁 按本机目录路径批量扫描导入 & 供 Agent 随时挑图（附教程）</summary>
+              <summary>按本机目录路径批量扫描导入 & 供 Agent 随时挑图（附教程）</summary>
               <div class="fold-body col">
                 <div class="subpanel stack-sm" style="gap:6px;font-size:12.5px;">
-                  <strong>📖 3 种最省心的表情包导入方式</strong>
+                  <strong>3 种最省心的表情包导入方式</strong>
                   <div class="muted" style="line-height:1.7;">
-                    <strong>方式 ① 点右上角「📤 批量选图」：</strong> 按住 <code>Ctrl</code> / <code>Shift</code> 一次选中多张 PNG/JPG/GIF/WebP 表情图，自动按文件名入库并去重；<br />
-                    <strong>方式 ② 点右上角「📂 选文件夹导入」：</strong> 直接选中电脑上的表情包文件夹（如果下面按情绪建了子文件夹，如 <code>开心/</code>、<code>委屈/</code>，会自动把子文件夹名当情绪标签！）；<br />
+                    <strong>方式 ① 点右上角「批量选图」：</strong> 按住 <code>Ctrl</code> / <code>Shift</code> 一次选中多张 PNG/JPG/GIF/WebP 表情图，自动按文件名入库并去重；<br />
+                    <strong>方式 ② 点右上角「选文件夹导入」：</strong> 直接选中电脑上的表情包文件夹（如果下面按情绪建了子文件夹，如 <code>开心/</code>、<code>委屈/</code>，会自动把子文件夹名当情绪标签！）；<br />
                     <strong>方式 ③ 填下方本机绝对路径并扫描：</strong> 适合几百张的大图库，记住目录后 Agent 也能通过 <code>qq_discover_stickers</code> 随时去目录里自己挑新图。
                   </div>
                 </div>
@@ -1034,7 +500,7 @@
                   <label class="row-nowrap muted" style="cursor:pointer;"><input type="checkbox" id="stk-recursive" checked /> 扫描子文件夹</label>
                 </div>
                 <div class="row">
-                  <button class="btn primary sm" onclick="importStickerFolder()">📂 扫描导入并记住目录</button>
+                  <button class="btn primary sm" onclick="importStickerFolder()">扫描导入并记住目录</button>
                   <span id="stk-folder-msg" class="muted"></span>
                 </div>
               </div>
@@ -1049,23 +515,23 @@
                   <div class="card-title" style="font-size:16px;">Agent 连接 · MCP (Model Context Protocol)</div>
                   <div class="muted" style="margin-top:4px;">让 DeepSeek Harness、Codex、Antigravity 或 Cursor 等宿主直接调用本机 QQ 桥接工具（桥不碰模型与语音室/艺术工坊，一切由 Agent 自主调度）。</div>
                 </div>
-                <span class="badge ok" id="mcp-service-pill">本机服务在线 · http://127.0.0.1:3789</span>
+                <span class="badge" id="mcp-service-pill" role="status">正在读取配置</span>
               </div>
 
               <div class="row" style="justify-content:space-between;">
                 <strong style="font-size:13px;color:var(--text-2);">选择宿主配置格式</strong>
                 <div class="row">
-                  <div class="seg-tabs">
-                    <div class="seg-tab active" id="mcp-fmt-json" onclick="switchMcpFormat('json')">通用 MCP JSON</div>
-                    <div class="seg-tab" id="mcp-fmt-codex" onclick="switchMcpFormat('codex')">Codex CLI 单次命令</div>
+                  <div class="dss-choice-options" role="group" aria-label="MCP 配置格式">
+                    <button type="button" class="seg-tab active" aria-pressed="true" id="mcp-fmt-json" data-mcpfmt="json" onclick="switchMcpFormat('json')">通用 MCP JSON</button>
+                    <button type="button" class="seg-tab" aria-pressed="false" id="mcp-fmt-codex" data-mcpfmt="codex" onclick="switchMcpFormat('codex')">Codex CLI 单次命令</button>
                   </div>
-                  <button class="btn primary sm" id="btn-copy-mcp" onclick="copyMcpConfig()">📋 一键复制配置</button>
+                  <button class="btn primary sm" id="btn-copy-mcp" onclick="copyMcpConfig()" disabled>一键复制配置</button>
                 </div>
               </div>
 
               <pre class="mcp-code-box notranslate" translate="no" id="mcp-code-display">加载中...</pre>
 
-              <div class="muted" id="mcp-entry-hint">桥接入口：加载中...（在 DeepSeek Harness 等宿主中添加此配置，已有其他服务时仅合并 <code>dss_qq_bridge</code>；请保持本机 QQ 桥服务运行）。</div>
+              <div class="muted" id="mcp-entry-hint" hidden></div>
             </div>
 
             <div class="card col">
@@ -1078,41 +544,37 @@
           </div>
 
           <!-- 子页 3：QQ 语音入站转写（ASR 兜底） -->
-          <div id="tool-pane-asr" class="card col" style="display:none;max-width:860px;">
+          <div id="tool-pane-asr" class="card col" style="display:none;">
             <div class="card-hd" style="margin-bottom:0;">
-              <div class="card-title">🎤 QQ 语音入站转写（ASR）兜底</div>
-              <span class="badge">可选</span>
+              <div class="card-title">QQ 语音转写（ASR）</div>
+              <label class="row-nowrap muted"><input type="checkbox" id="asr-enabled" /> 启用兜底转写</label>
             </div>
-            <div class="muted">仅用于把<strong>别人发到 QQ 的语音条</strong>转成文字喂给 Agent（不负责语音合成）。如果你用的 NapCat 发语音已经能正常转出文字，<strong>这里完全不用开</strong>；仅在日志提示「未获取到转写」时按下面步骤开启即可。</div>
-
-            <div class="row" style="gap:6px;">
-              <span class="muted" style="font-size:12px;">一键填预设：</span>
-              <button class="btn xs" onclick="applyAsrPreset('siliconflow')">🇨🇳 硅基流动（免费 SenseVoice）</button>
-              <button class="btn xs" onclick="applyAsrPreset('openai')">🌍 OpenAI Whisper</button>
-              <button class="btn xs" onclick="applyAsrPreset('local')">💻 本机 Whisper</button>
-            </div>
-
-            <label class="row-nowrap muted" style="cursor:pointer;">
-              <input type="checkbox" id="asr-enabled" /> 启用 ASR 兜底转写
-            </label>
-            <input type="text" id="asr-url" class="notranslate" translate="no" placeholder="例如 https://api.siliconflow.cn/v1/audio/transcriptions" />
-            <div class="row">
-              <input type="text" id="asr-model" class="notranslate" translate="no" placeholder="模型名（如 FunAudioLLM/SenseVoiceSmall）" style="flex:1;" />
-              <input type="password" id="asr-key" placeholder="API Key（留空沿用已保存，仅存本机）" style="flex:1;" />
-            </div>
-            <div class="row">
-              <button class="btn primary sm" onclick="saveAsrConfig()">保存 ASR 配置</button>
-              <span id="asr-save-msg" class="muted"></span>
-            </div>
-
-            <details class="fold" open style="margin-top:4px;">
-              <summary>📖 1 分钟免费配置「硅基流动」语音转写教程（推荐）</summary>
-              <div class="fold-body muted" style="line-height:1.75;">
-                <strong>① 一键填地址与模型：</strong> 点击上方 <strong>「🇨🇳 硅基流动（免费 SenseVoice）」</strong>，系统会自动填好接口地址和 <code>FunAudioLLM/SenseVoiceSmall</code>（识别中文、口语与方言极准，且免费额度充足）；<br />
-                <strong>② 获取 API Key：</strong> 打开 <a href="https://cloud.siliconflow.cn/account/ak" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600;">硅基流动密钥页 cloud.siliconflow.cn ↗</a>，登录后点「新建 API 密钥」并复制 <code>sk-...</code>；<br />
-                <strong>③ 启用并保存：</strong> 把密钥粘到上方 API Key 框，勾选「启用 ASR 兜底转写」，点「保存 ASR 配置」即可生效（密钥隔离存在你电脑本地 <code>data/credentials.local.json</code>，绝不会外泄）。
+            <div class="muted">仅当 NapCat 未返回转写时，把收到的语音交给所选服务转成文字。日志没有提示「未获取到转写」时可保持关闭。</div>
+            <div class="asr-layout">
+              <div class="col">
+                <div class="row">
+                  <span class="muted">填入预设</span>
+                  <button class="ghost" onclick="applyAsrPreset('siliconflow')">硅基流动</button>
+                  <button class="ghost" onclick="applyAsrPreset('openai')">OpenAI Whisper</button>
+                  <button class="ghost" onclick="applyAsrPreset('local')">本机 Whisper</button>
+                </div>
+                <label class="asr-field">接口地址<input type="text" id="asr-url" translate="no" placeholder="https://api.siliconflow.cn/v1/audio/transcriptions" /></label>
+                <label class="asr-field">模型名称<input type="text" id="asr-model" translate="no" placeholder="FunAudioLLM/SenseVoiceSmall" /></label>
+                <label class="asr-field">API Key<input type="password" id="asr-key" placeholder="留空沿用已保存的密钥" /></label>
+                <div class="row">
+                  <button class="btn primary sm" onclick="saveAsrConfig()">保存 ASR 配置</button>
+                  <span id="asr-save-msg" class="muted" role="status"></span>
+                </div>
               </div>
-            </details>
+              <details class="fold" open>
+                <summary>如何配置硅基流动转写</summary>
+                <ol class="fold-body muted">
+                  <li>选择「硅基流动」，自动填入接口地址和 SenseVoice 模型。</li>
+                  <li>在 <a href="https://cloud.siliconflow.cn/account/ak" target="_blank" rel="noopener">硅基流动密钥页</a> 新建密钥，复制到 API Key 输入框。</li>
+                  <li>确认已启用兜底转写，点击「保存 ASR 配置」。密钥保存在本机，调用时发送给配置的接口。</li>
+                </ol>
+              </details>
+            </div>
           </div>
         </div>
       </section>
@@ -1121,12 +583,12 @@
       <section class="tab-pane" id="tab-monitor">
         <div class="col" style="gap:16px;">
           <div class="row" style="justify-content:space-between;">
-            <div class="seg-tabs">
-              <div class="seg-tab active" data-montab="stream" onclick="switchMonTab('stream')">📡 实时消息流（只读）</div>
-              <div class="seg-tab" data-montab="logs" onclick="switchMonTab('logs')">📋 运行记录与快速排查</div>
+            <div class="dss-choice-options" role="group" aria-label="实时流与日志">
+              <button type="button" class="seg-tab active" aria-pressed="true" data-montab="stream" onclick="switchMonTab('stream')">实时消息流（只读）</button>
+              <button type="button" class="seg-tab" aria-pressed="false" data-montab="logs" onclick="switchMonTab('logs')">运行记录与快速排查</button>
             </div>
             <div class="row" id="stream-controls">
-              <select id="stream-sess-filter" onchange="renderLiveStream(true)">
+              <select id="stream-sess-filter" aria-label="筛选实时消息会话" onchange="renderLiveStream(true)">
                 <option value="">全部会话</option>
               </select>
               <label class="row-nowrap muted" style="cursor:pointer;"><input type="checkbox" id="autoscroll-toggle" checked /> 自动滚底</label>
@@ -1144,7 +606,7 @@
           <!-- 运行记录与诊断面板 -->
           <div id="mon-logs-pane" class="col" style="display:none;">
             <div class="card col">
-              <div class="card-title">🩺 为什么刚才没回？（快速排查）</div>
+              <div class="card-title">为什么刚才没回？（快速排查）</div>
               <div class="row">
                 <input type="text" id="diag-q" placeholder="例如：刚才 200000001 群为什么没回复？" style="flex:1;" onkeydown="if(event.key==='Enter')askDiagnosis()" />
                 <button class="btn primary sm" onclick="askDiagnosis()">追查原因</button>
@@ -1152,10 +614,10 @@
               <div id="diag-answer" class="subpanel muted">输入问题点击追查，只检索脱敏运行状态记录（不含聊天正文与凭据）。</div>
             </div>
 
-            <div class="card col" style="padding:0;overflow:hidden;">
-              <div style="padding:14px 18px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
+            <div class="card col" style="padding:0;">
+              <div class="row" style="padding:14px 18px;border-bottom:1px solid var(--border);justify-content:space-between;">
                 <strong style="font-size:14px;">最近运行状态记录（不存聊天正文）</strong>
-                <select id="log-filter" onchange="renderLogs()" style="padding:4px 8px;font-size:12px;">
+                <select id="log-filter" aria-label="筛选运行状态" onchange="renderLogs()">
                   <option value="all">全部状态</option>
                   <option value="failed">仅异常 / 失败</option>
                   <option value="unknown">仅回执未知</option>
@@ -1184,1762 +646,8 @@
         </div>
       </section>
 
-    </main>
-  </div>
+    </div>
 
-  <script>
-    let STATE = null;
-    let SELECTED_ACCOUNT_ID = '';
-    let SELECTED_SESSION_ID = '';
-    let ACTIVE_SESS_SUBTAB = 'binding';
-    let ACTIVE_MON_TAB = 'stream';
-    let PENDING_MIGRATE_TO = null;
-    let CACHED_WORKSPACES = [];
-    let CACHED_REMOTE_SESSIONS = [];
-    let BATCH_MODE = false;
-    const BATCH_SELECTED = new Set();
-
-    // ==================== 明 / 暗主题切换 ====================
-    function initTheme() {
-      applyTheme(localStorage.getItem('dss-qq-theme') || 'light');
-    }
-    function applyTheme(theme) {
-      document.documentElement.setAttribute('data-theme', theme);
-      localStorage.setItem('dss-qq-theme', theme);
-      const btn = document.getElementById('theme-btn');
-      if (btn) btn.textContent = theme === 'dark' ? '☀️ 浅色' : '🌙 暗色';
-    }
-    function toggleTheme() {
-      applyTheme((document.documentElement.getAttribute('data-theme') || 'light') === 'dark' ? 'light' : 'dark');
-    }
-
-    async function api(path, body) {
-      const res = await fetch(path, {
-        method: body ? 'POST' : 'GET',
-        headers: body ? { 'Content-Type': 'application/json' } : undefined,
-        body: body ? JSON.stringify(body) : undefined,
-      });
-      return res.json();
-    }
-
-    function escapeHtml(s) {
-      return String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
-    }
-
-    function switchTab(id) {
-      document.querySelectorAll('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.tab === id));
-      document.querySelectorAll('.tab-pane').forEach(el => el.classList.toggle('active', el.id === 'tab-' + id));
-    }
-
-    function switchSessSubtab(id) {
-      ACTIVE_SESS_SUBTAB = id;
-      document.querySelectorAll('[data-subtab]').forEach(el => el.classList.toggle('active', el.dataset.subtab === id));
-      renderSessionDetail();
-    }
-
-    function switchMonTab(id) {
-      ACTIVE_MON_TAB = id;
-      document.querySelectorAll('[data-montab]').forEach(el => el.classList.toggle('active', el.dataset.montab === id));
-      document.getElementById('mon-stream-pane').style.display = id === 'stream' ? 'flex' : 'none';
-      document.getElementById('mon-logs-pane').style.display = id === 'logs' ? 'flex' : 'none';
-      document.getElementById('stream-controls').style.display = id === 'stream' ? 'flex' : 'none';
-    }
-
-    // ==================== WebSocket 实时推送 ====================
-    function connectWS() {
-      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${proto}//${location.host}/ws`);
-      ws.onmessage = (ev) => {
-        const msg = JSON.parse(ev.data);
-        if (msg.type === 'state') {
-          STATE = msg.data;
-          renderAll();
-        } else if (msg.type === 'stream' && STATE) {
-          STATE.liveStream.push(msg.data);
-          if (STATE.liveStream.length > 250) STATE.liveStream.shift();
-          renderLiveStream(false);
-        } else if (msg.type === 'task' && STATE) {
-          STATE.tasks = [msg.data, ...(STATE.tasks || []).filter(t => t.taskId !== msg.data.taskId)];
-          renderTasks();
-        } else if (msg.type === 'diagnostic' && STATE) {
-          STATE.diagnostics.unshift(msg.data);
-          if (STATE.diagnostics.length > 80) STATE.diagnostics.pop();
-          renderLogs();
-        }
-      };
-      ws.onclose = () => setTimeout(connectWS, 1500);
-    }
-
-    async function refreshState() {
-      STATE = await api('/api/state');
-      renderAll();
-    }
-
-    function getSelectedAccount() {
-      if (!STATE?.accounts?.length) return null;
-      return STATE.accounts.find(a => a.accountId === SELECTED_ACCOUNT_ID) || STATE.accounts[0];
-    }
-    function getSelectedSession() {
-      if (!STATE?.sessions?.length) return null;
-      return STATE.sessions.find(s => s.sessionId === SELECTED_SESSION_ID) || STATE.sessions[0];
-    }
-
-    function renderAll() {
-      if (!STATE) return;
-      if (!SELECTED_ACCOUNT_ID && STATE.accounts.length) SELECTED_ACCOUNT_ID = STATE.accounts[0].accountId;
-      if (!SELECTED_SESSION_ID && STATE.sessions.length) SELECTED_SESSION_ID = STATE.sessions[0].sessionId;
-
-      renderTopbar();
-      renderOverview();
-      renderAccounts();
-      renderSessionList();
-      renderSessionDetail();
-      renderTools();
-      renderStreamFilterOptions();
-      renderLiveStream(false);
-      renderLogs();
-    }
-
-    // ==================== 顶栏 ====================
-    function renderTopbar() {
-      const acc = getSelectedAccount();
-      const pill = document.getElementById('host-pill');
-      if (acc) {
-        const dotCls = !STATE.globalEnabled ? 'danger' : acc.connected ? 'ok' : 'off';
-        const st = !STATE.globalEnabled ? '已急停' : acc.connected ? '在线' : '未连接';
-        pill.innerHTML = `<span class="dot ${dotCls}"></span> ${escapeHtml(acc.botDisplayName || acc.remark)} · ${st}`;
-      } else {
-        pill.innerHTML = `<span class="dot off"></span> 尚未接入账号`;
-      }
-
-      const emBtn = document.getElementById('emergency-btn');
-      emBtn.textContent = STATE.globalEnabled ? '⏸ 全局急停' : '▶ 恢复收发';
-      emBtn.className = STATE.globalEnabled ? 'btn danger sm' : 'btn ok sm';
-
-      document.getElementById('nav-account-count').textContent = STATE.accounts.length;
-      document.getElementById('nav-session-count').textContent = STATE.sessions.filter(s => s.open).length;
-      const pending = STATE.pendingApprovals.filter(a => a.status === 'pending').length;
-      const appBadge = document.getElementById('nav-approval-count');
-      appBadge.style.display = pending ? 'inline-flex' : 'none';
-      appBadge.textContent = pending;
-
-      const tzBtn = document.getElementById('tz-btn');
-      if (tzBtn) tzBtn.textContent = `🕒 ${STATE.timezone}`;
-      const stEl = document.getElementById('stream-toggle');
-      if (stEl) stEl.checked = STATE.liveStreamEnabled;
-    }
-
-    // ==================== 1. 概览 ====================
-    function renderOverview() {
-      const hasAcc = STATE.accounts.length > 0;
-      const hasConn = STATE.accounts.some(a => a.connected);
-      const hasWs = STATE.accounts.some(a => a.workspaceName || a.workspaceDir);
-      const hasOwner = STATE.accounts.some(a => Object.keys(a.ownerBindings || {}).length > 0);
-      const openCount = STATE.sessions.filter(s => s.open).length;
-
-      const steps = [
-        { n: 1, done: hasConn, title: '连接 QQ 机器人', desc: hasConn ? '已在线收发 QQ 消息' : hasAcc ? '账号已建，点击去连接' : '添加账号并连上 OneBot / 官方 QQ', tab: 'accounts' },
-        { n: 2, done: hasWs && hasAcc, title: '绑定宿主工作区', desc: hasWs ? '已选定宿主工作区，/new 自动归位' : '拉取 DSH 工作区列表并选定', tab: 'accounts' },
-        { n: 3, done: hasOwner, title: '核实本人 QQ', desc: hasOwner ? '已识别本人，群聊与斜杠命令已保护' : '填你的 QQ 号与称呼，防止叫错网名', tab: 'accounts' },
-        { n: 4, done: openCount > 0, title: '开放私聊或群聊', desc: openCount > 0 ? `已开放 ${openCount} 个会话` : '默认全关闭，点开要聊天的私聊或群', tab: 'sessions' },
-      ];
-      document.getElementById('onboarding-steps').innerHTML = steps.map(s => `
-        <div class="step-card ${s.done ? 'done' : ''}" onclick="switchTab('${s.tab}')">
-          <div class="row" style="justify-content:space-between;">
-            <div class="step-num">${s.done ? '✓' : s.n}</div>
-            <span class="badge ${s.done ? 'ok' : ''}">${s.done ? '已完成' : '待设置'}</span>
-          </div>
-          <strong style="font-size:14px;margin-top:4px;">${s.title}</strong>
-          <div class="muted">${s.desc}</div>
-        </div>
-      `).join('');
-
-      document.getElementById('ov-topology').innerHTML = STATE.accounts.length ? STATE.accounts.map(a => {
-        const openSess = STATE.sessions.filter(s => s.accountId === a.accountId && s.open);
-        return `
-          <div class="subpanel stack-sm">
-            <div class="row" style="justify-content:space-between;">
-              <strong>${escapeHtml(a.botDisplayName || a.remark)}</strong>
-              <span class="badge ${a.connected ? 'ok' : 'warn'}">${a.connected ? '在线' : '未连接'}</span>
-            </div>
-            <div class="muted">工作区：<strong>${escapeHtml(a.workspaceName || a.workspaceDir || '未绑定')}</strong> · 开放会话 ${openSess.length} 个</div>
-            ${openSess.length ? `<div class="chip-wrap">${openSess.map(s => `<span class="badge accent">${escapeHtml(s.remark || s.name)} → ${escapeHtml(s.hostBinding?.hostSessionTitle || '首句自动建')}</span>`).join('')}</div>` : ''}
-          </div>
-        `;
-      }).join('') : '<div class="muted">暂无账号，点击上方「1 · 连接 QQ 机器人」开始配置。</div>';
-
-      const pending = STATE.pendingApprovals.filter(a => a.status === 'pending');
-      document.getElementById('approvals-list').innerHTML = pending.length ? pending.map(p => `
-        <div class="subpanel row" style="justify-content:space-between;">
-          <div>
-            <strong>${escapeHtml(p.groupName)}</strong> <span class="muted">(${escapeHtml(p.channelId)})</span>
-            <div class="muted">由本人 ${escapeHtml(p.requestedBy)} 发起申请</div>
-          </div>
-          <div class="row">
-            <button class="btn ok sm" onclick="decideApproval('${p.requestId}', true, 'close-group')">同意（熟人群）</button>
-            <button class="btn sm" onclick="decideApproval('${p.requestId}', true, 'normal-group')">同意（普通群）</button>
-            <button class="btn danger sm" onclick="decideApproval('${p.requestId}', false)">拒绝</button>
-          </div>
-        </div>
-      `).join('') : '<div class="muted">暂无待处理的群放行申请。</div>';
-    }
-
-    // ==================== 2. 账号与工作区 ====================
-    function renderAccounts() {
-      document.getElementById('account-list').innerHTML = STATE.accounts.length ? STATE.accounts.map(a => `
-        <div class="list-item ${a.accountId === SELECTED_ACCOUNT_ID ? 'selected' : ''}" onclick="SELECTED_ACCOUNT_ID='${a.accountId}';renderAccounts();">
-          <div class="row" style="justify-content:space-between;">
-            <strong style="font-size:13.5px;">${escapeHtml(a.remark || a.botDisplayName)}</strong>
-            <span class="badge ${a.connected ? 'ok' : ''}">${a.connected ? '在线' : '离线'}</span>
-          </div>
-          <div class="muted" style="margin-top:2px;">${a.adapterKind === 'official-qq-sdk' ? '官方 QQ SDK' : 'OneBot v11'} · ${escapeHtml(a.workspaceName || '未选工作区')}</div>
-        </div>
-      `).join('') : '<div class="muted" style="padding:8px 4px;">暂无账号</div>';
-
-      const acc = getSelectedAccount();
-      document.getElementById('account-empty-hint').style.display = acc ? 'none' : 'block';
-      document.getElementById('account-detail-wrap').style.display = acc ? 'flex' : 'none';
-      if (!acc) return;
-
-      document.getElementById('acc-title').textContent = `${acc.remark}（${acc.botDisplayName || acc.botSelfId}）`;
-      const cb = document.getElementById('acc-conn-badge');
-      cb.className = `badge ${acc.connected ? 'ok' : 'warn'}`;
-      cb.textContent = acc.connected ? '已连接' : '未连接';
-      document.getElementById('acc-sub').textContent = `${acc.adapterKind === 'official-qq-sdk' ? '腾讯官方 QQ SDK' : '外部 OneBot v11'} · 账号 ${acc.botSelfId || '待核验'}`;
-      document.getElementById('btn-toggle-acc-pause').textContent = acc.paused ? '恢复账号' : '暂停';
-      document.getElementById('acc-autoreconnect').checked = acc.autoReconnect !== false;
-
-      const isOfficial = acc.adapterKind === 'official-qq-sdk';
-      document.getElementById('onebot-panel').style.display = isOfficial ? 'none' : 'flex';
-      document.getElementById('official-panel').style.display = isOfficial ? 'flex' : 'none';
-
-      const obUrl = document.getElementById('ob-url');
-      const obBot = document.getElementById('ob-botid');
-      const obMedia = document.getElementById('ob-media');
-      if (acc.onebotConfig) {
-        if (document.activeElement !== obUrl) obUrl.value = acc.onebotConfig.wsUrl || 'ws://127.0.0.1:3001';
-        if (document.activeElement !== obBot) obBot.value = acc.onebotConfig.expectedBotId || acc.botSelfId || '';
-        obMedia.value = acc.onebotConfig.mediaDeliveryMode || 'upload-base64';
-      } else if (document.activeElement !== obBot && !obBot.value) {
-        obBot.value = acc.botSelfId || '';
-      }
-      if (acc.officialSdkConfig) {
-        const aq = document.getElementById('oq-appid');
-        if (document.activeElement !== aq) aq.value = acc.officialSdkConfig.appId || '';
-        document.getElementById('oq-sandbox').checked = Boolean(acc.officialSdkConfig.sandboxMode);
-      }
-
-      const wsCur = document.getElementById('acc-ws-current');
-      wsCur.textContent = acc.workspaceName ? `${acc.workspaceName}（${acc.workspaceDir}）` : (acc.workspaceDir || '尚未绑定');
-      const wsIn = document.getElementById('acc-workspace-input');
-      if (wsIn && document.activeElement !== wsIn) wsIn.value = acc.workspaceDir || '';
-      const dshcUrl = document.getElementById('real-dshc-url');
-      if (dshcUrl && document.activeElement !== dshcUrl && STATE.realDriverConfigs?.dshConnector?.endpointUrl) {
-        dshcUrl.value = STATE.realDriverConfigs.dshConnector.endpointUrl;
-      }
-      const codexCmd = document.getElementById('real-codex-cmd');
-      if (codexCmd && document.activeElement !== codexCmd) codexCmd.value = STATE.realDriverConfigs?.codex?.command || 'auto';
-
-      // 切换对应宿主专属配置区
-      const activeDrv = STATE.drivers.find(d => d.driverId === acc.driverId);
-      const badgeEl = document.getElementById('acc-active-host-badge');
-      if (badgeEl) badgeEl.textContent = activeDrv?.displayName || acc.driverId;
-      document.getElementById('host-cfg-dsh-connector').style.display = acc.driverId === 'dsh-desktop-connector' ? 'flex' : 'none';
-      document.getElementById('host-cfg-codex').style.display = acc.driverId === 'codex-real-app-server' ? 'flex' : 'none';
-      const probeBtn = document.getElementById('btn-probe-active-host');
-      if (probeBtn) probeBtn.textContent = acc.driverId === 'codex-real-app-server' ? '🔍 探测 Codex Desktop' : '🔍 探测 DSH Desktop';
-      const codexHint = document.getElementById('codex-detected-hint');
-      const detBin = STATE.realDriverConfigs?.codex?.detectedBinary;
-      if (codexHint && detBin) {
-        codexHint.innerHTML = `✅ 已自动检测到本机 Codex Desktop 内核：<code class="notranslate" translate="no">${escapeHtml(detBin)}</code>`;
-      }
-
-      const iconMap = { 'dsh-desktop-connector': '🖥️', 'codex-real-app-server': '⚡' };
-      const shortNameMap = {
-        'dsh-desktop-connector': 'DSH Desktop',
-        'codex-real-app-server': 'Codex Desktop',
-      };
-      document.getElementById('driver-cards').innerHTML = STATE.drivers.map(d => {
-        const cur = d.driverId === acc.driverId;
-        const p = STATE.driverProbes?.[d.driverId];
-        return `
-          <div class="host-card ${cur ? 'active' : ''}">
-            <div class="stack-sm" style="gap:6px;">
-              <div class="row" style="justify-content:space-between;">
-                <span class="host-card-title">${iconMap[d.driverId] || '🔌'} ${escapeHtml(shortNameMap[d.driverId] || d.displayName)}</span>
-                ${p ? `<span class="badge ${p.online ? 'ok' : 'warn'}">${p.online ? '在线' : '离线'}</span>` : (cur ? '<span class="badge ok">当前</span>' : '')}
-              </div>
-              <div class="host-card-desc">${escapeHtml(p?.reason || d.notes)}</div>
-            </div>
-            <div class="row" style="justify-content:space-between;">
-              <button class="btn xs" onclick="probeDriver('${d.driverId}')">探测</button>
-              ${cur ? '<span class="badge accent">✓ 使用中</span>' : `<button class="btn primary xs" onclick="previewMigration('${d.driverId}')">切换到此宿主</button>`}
-            </div>
-          </div>
-        `;
-      }).join('');
-
-      const ownerNameEl = document.getElementById('owner-name-input');
-      if (ownerNameEl && document.activeElement !== ownerNameEl) ownerNameEl.value = acc.ownerDisplayName || '';
-      const ownerEntries = Object.entries(acc.ownerBindings || {});
-      const nameBadge = acc.ownerDisplayName ? `<span class="badge purple">称呼：${escapeHtml(acc.ownerDisplayName)}</span>` : `<span class="badge">称呼：沿用宿主默认</span>`;
-      document.getElementById('acc-owner-summary').innerHTML = ownerEntries.length
-        ? nameBadge + ownerEntries.map(([k, v]) => `<span class="badge ok">${k === 'private' ? '本人 QQ' : '群 ' + k}: ${escapeHtml(v)} <a style="cursor:pointer;margin-left:4px;" onclick="unbindOwner('${acc.accountId}','${k}')">×</a></span>`).join('')
-        : '<span class="muted">尚未绑定本人 QQ（建议绑定，群聊才能识别你并启用 /new 等本人命令）</span>';
-      const activeCode = STATE.activeBindChallenges.filter(c => c.accountId === acc.accountId).slice(-1)[0];
-      document.getElementById('bind-code-display').innerHTML = activeCode ? `<span class="code-box">${activeCode.code}</span>` : '';
-
-      // 填充账号级默认设置表单
-      for (const [id, key] of [['def-image-workflow', 'approvedImageWorkflow'], ['def-video-workflow', 'approvedVideoWorkflow']]) {
-        const field = document.getElementById(id);
-        if (field && document.activeElement !== field) field.value = acc.capabilities?.[key] || '';
-      }
-      const gd = acc.defaults?.group;
-      const pd = acc.defaults?.private;
-      if (gd) {
-        const el = (id) => document.getElementById(id);
-        if (el('def-grp-mode')) el('def-grp-mode').value = gd.participationMode || 'continuous';
-        if (el('def-grp-react')) el('def-grp-react').value = String(Boolean(gd.reactionOnMention));
-        if (el('def-grp-long')) el('def-grp-long').value = gd.longText || 'single';
-        if (el('def-grp-vision')) el('def-grp-vision').value = String(Boolean(gd.visionAutoUnderstand));
-        if (el('def-grp-rate') && document.activeElement !== el('def-grp-rate')) el('def-grp-rate').value = String(gd.rateLimitPerMinute ?? 0);
-      }
-      if (pd) {
-        const el = (id) => document.getElementById(id);
-        if (el('def-pri-react')) el('def-pri-react').value = String(Boolean(pd.reactionOnMention));
-        if (el('def-pri-long')) el('def-pri-long').value = pd.longText || 'single';
-        if (el('def-pri-multi')) el('def-pri-multi').value = String(Boolean(pd.multiStepReply));
-        if (el('def-pri-vision')) el('def-pri-vision').value = String(Boolean(pd.visionAutoUnderstand));
-        if (el('def-pri-wait') && document.activeElement !== el('def-pri-wait')) el('def-pri-wait').value = String(pd.baseWaitSec ?? 3);
-      }
-    }
-
-    // ==================== 3. 会话与规则 ====================
-    function getFilteredSessions() {
-      const q = (document.getElementById('sess-search')?.value || '').trim().toLowerCase();
-      const flt = document.getElementById('sess-filter')?.value || 'all';
-      const grp = document.getElementById('sess-group-filter')?.value || '';
-      return [...STATE.sessions]
-        .filter(s => {
-          if (flt === 'fav' && !s.favorite) return false;
-          if (flt === 'open' && !s.open) return false;
-          if (flt === 'closed' && s.open) return false;
-          if (flt === 'group' && s.channelType !== 'group') return false;
-          if (flt === 'private' && s.channelType !== 'private') return false;
-          if (grp && (s.groupTag || '') !== grp) return false;
-          if (q && !`${s.name} ${s.remark || ''} ${s.groupTag || ''} ${s.channelId}`.toLowerCase().includes(q)) return false;
-          return true;
-        })
-        .sort((a, b) => {
-          if (Boolean(b.favorite) !== Boolean(a.favorite)) return b.favorite ? 1 : -1;
-          if (b.open !== a.open) return b.open ? 1 : -1;
-          return (a.remark || a.name).localeCompare(b.remark || b.name, 'zh-CN');
-        });
-    }
-
-    function renderSessionList() {
-      // 更新分组筛选下拉
-      const grpSel = document.getElementById('sess-group-filter');
-      if (grpSel) {
-        const curVal = grpSel.value;
-        const tags = Array.from(new Set(STATE.sessions.map(s => s.groupTag).filter(Boolean)));
-        grpSel.innerHTML = '<option value="">全部分组</option>' + tags.map(t => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
-        grpSel.value = curVal;
-      }
-
-      const list = getFilteredSessions();
-      const cur = getSelectedSession();
-      document.getElementById('session-list').innerHTML = list.length ? list.map(s => {
-        const b = s.hostBinding;
-        const displayName = s.remark ? `${s.remark}` : s.name;
-        const checked = BATCH_SELECTED.has(s.sessionId) ? 'checked' : '';
-        return `
-          <div class="list-item ${cur && s.sessionId === cur.sessionId ? 'selected' : ''}" onclick="SELECTED_SESSION_ID='${s.sessionId}';renderSessionList();renderSessionDetail();">
-            <div class="row-nowrap" style="justify-content:space-between;">
-              <div class="row-nowrap" style="min-width:0;overflow:hidden;">
-                ${BATCH_MODE ? `<input type="checkbox" ${checked} onclick="event.stopPropagation();toggleBatchItem('${s.sessionId}')" />` : ''}
-                ${s.favorite ? '<span style="color:#f59e0b;font-size:12px;">★</span>' : ''}
-                <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(displayName)}</strong>
-              </div>
-              <span class="badge ${s.open ? 'ok' : ''}">${s.open ? '开放' : '关闭'}</span>
-            </div>
-            <div class="row-nowrap" style="justify-content:space-between;margin-top:4px;font-size:11.5px;color:var(--muted);">
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${b?.hostSessionId ? `🔗 ${escapeHtml(b.hostSessionTitle || '已绑宿主会话')}` : '⚪ 首句自动建'}</span>
-              ${s.groupTag ? `<span class="badge" style="font-size:10.5px;padding:1px 6px;">${escapeHtml(s.groupTag)}</span>` : `<span>${s.channelType === 'group' ? '群' : '私聊'}</span>`}
-            </div>
-          </div>
-        `;
-      }).join('') : '<div class="muted" style="padding:12px 4px;">没有匹配的会话</div>';
-
-      const lbl = document.getElementById('batch-count-label');
-      if (lbl) lbl.textContent = `已选 ${BATCH_SELECTED.size} 个会话`;
-    }
-
-    // 精致 Setting Row 生成器（告别 5 列表格与换行按钮！）
-    function renderSettingRow({ title, desc, field, controlHtml }) {
-      const isOverridden = field?.source === 'session-override';
-      const srcBadge = isOverridden
-        ? `<span class="badge purple">本会话覆盖</span>`
-        : field?.source === 'template'
-          ? `<span class="badge accent">${escapeHtml(field.sourceLabel)}</span>`
-          : `<span class="badge">默认</span>`;
-      const warnHtml = field?.degradedReason
-        ? `<div class="setting-warn">⚠ ${escapeHtml(field.degradedReason)}</div>`
-        : '';
-      const resetBtn = isOverridden
-        ? `<button class="btn xs ghost" onclick="clearOverride('${getSelectedSession().sessionId}','${field.key}')" title="恢复跟随上级模板或默认">重置</button>`
-        : '';
-      return `
-        <div class="setting-row">
-          <div class="setting-info">
-            <div class="setting-label">${title} ${srcBadge}</div>
-            ${desc ? `<div class="setting-desc">${desc}</div>` : ''}
-            ${warnHtml}
-          </div>
-          <div class="setting-ctrl">
-            ${controlHtml}
-            ${resetBtn}
-          </div>
-        </div>
-      `;
-    }
-
-    function selectBool(sessionId, key, val) {
-      return `<select onchange="setOverride('${sessionId}','${key}',this.value==='true')"><option value="true" ${val ? 'selected' : ''}>开启</option><option value="false" ${!val ? 'selected' : ''}>关闭</option></select>`;
-    }
-
-    function renderSessionDetail() {
-      const s = getSelectedSession();
-      document.getElementById('session-empty-hint').style.display = s ? 'none' : 'block';
-      document.getElementById('session-detail-wrap').style.display = s ? 'flex' : 'none';
-      if (!s) return;
-
-      const favBtn = document.getElementById('sess-fav-btn');
-      favBtn.textContent = s.favorite ? '★' : '☆';
-      favBtn.className = `star-btn ${s.favorite ? 'on' : ''}`;
-      document.getElementById('sess-title').textContent = s.remark ? `${s.remark}（${s.name}）` : s.name;
-      document.getElementById('sess-type-badge').textContent = s.channelType === 'group' ? 'QQ 群聊' : 'QQ 私聊';
-      document.getElementById('sess-id-label').textContent = s.sessionId;
-
-      const remEl = document.getElementById('sess-remark-in');
-      const grpEl = document.getElementById('sess-grouptag-in');
-      if (document.activeElement !== remEl) remEl.value = s.remark || '';
-      if (document.activeElement !== grpEl) grpEl.value = s.groupTag || '';
-
-      document.getElementById('cfg-template-select').value = s.templateId || '';
-      const btnOpen = document.getElementById('btn-toggle-open');
-      btnOpen.textContent = s.open ? '✅ 已开放（点此关闭）' : '🔒 未开放（点此开放）';
-      btnOpen.className = s.open ? 'btn ok sm' : 'btn primary sm';
-
-      const acc = STATE.accounts.find(a => a.accountId === s.accountId);
-      const r = s.resolved;
-      const box = document.getElementById('sess-subtab-content');
-
-      if (ACTIVE_SESS_SUBTAB === 'binding') {
-        const b = s.hostBinding;
-        const effectiveDrvId = s.driverId || acc?.driverId || 'dsh-desktop-connector';
-        const effectiveDrv = STATE.drivers.find(d => d.driverId === effectiveDrvId);
-        box.innerHTML = `
-          <div class="col" style="gap:14px;">
-            <div class="subpanel row" style="justify-content:space-between;">
-              <div class="stack-sm" style="gap:4px;">
-                <span class="muted">当前绑定的宿主与会话</span>
-                <strong style="font-size:15px;color:var(--accent);">${b?.hostSessionId ? escapeHtml(b.hostSessionTitle || '已绑定宿主会话') : '尚未绑定（发第一条消息自动新建）'}</strong>
-                <span class="muted">负责宿主：<strong>${escapeHtml(effectiveDrv?.displayName || effectiveDrvId)}</strong>${s.driverId ? '（本会话单独指定）' : '（跟随账号默认）'} · 工作区：<strong>${escapeHtml(acc?.workspaceName || acc?.workspaceDir || '默认')}</strong> · 已聊 ${b?.turnCount || 0} 轮</span>
-              </div>
-              <span class="badge ${b?.hostSessionId ? 'ok' : 'warn'}">${b?.hostSessionId ? '已绑定' : '自动建'}</span>
-            </div>
-
-            <div class="subpanel row" style="justify-content:space-between;">
-              <div>
-                <strong style="font-size:13.5px;">多宿主路由：为当前会话单独指定宿主（可选）</strong>
-                <div class="muted">同一 QQ 号可以让私聊/熟人群连 DSH Desktop，工作群连 Codex Desktop，互不冲突。</div>
-              </div>
-              <select style="min-width:230px;" onchange="setSessionDriver('${s.sessionId}', this.value)">
-                <option value="" ${!s.driverId ? 'selected' : ''}>跟随账号默认宿主</option>
-                ${STATE.drivers.map(d => `<option value="${escapeHtml(d.driverId)}" ${s.driverId === d.driverId ? 'selected' : ''}>单独使用：${escapeHtml(d.displayName)}</option>`).join('')}
-              </select>
-            </div>
-
-            <div class="subpanel col">
-              <div class="row" style="justify-content:space-between;">
-                <strong style="font-size:13.5px;">从宿主选择已有会话（按真实名称）或一键新建</strong>
-                <div class="row">
-                  <button class="btn primary sm" onclick="loadRemoteHostSessions('${s.accountId}')">🔄 拉取会话列表</button>
-                  <button class="btn sm" onclick="bindHostSession('${s.sessionId}', true)">✨ 在工作区新建</button>
-                  <button class="btn danger sm" onclick="resetHostSession('${s.sessionId}')">解绑</button>
-                </div>
-              </div>
-              <div id="remote-host-sessions-box" class="muted">点右上角「🔄 拉取会话列表」，即可按名称选定 DSH Desktop 或 Codex Desktop 里现有的会话。</div>
-              <div id="bind-host-feedback" class="muted"></div>
-              <details class="fold">
-                <summary>备选：查看底层 Session ID 或手动输入 ID</summary>
-                <div class="fold-body col">
-                  <div class="muted">当前底层 ID：<code class="notranslate" translate="no">${escapeHtml(b?.hostSessionId || '未分配')}</code></div>
-                  <div class="row">
-                    <input type="text" id="bind-host-sid-input" placeholder="粘贴宿主 Session ID" style="flex:1;" />
-                    <button class="btn sm" onclick="bindHostSession('${s.sessionId}', false)">按 ID 绑定</button>
-                  </div>
-                </div>
-              </details>
-            </div>
-          </div>
-        `;
-        if (CACHED_REMOTE_SESSIONS.length) renderRemoteSessionDropdown(s.sessionId);
-      } else if (ACTIVE_SESS_SUBTAB === 'pacing') {
-        const trig = r.triggers.effectiveValue;
-        box.innerHTML = `
-          <div class="settings-group">
-            ${renderSettingRow({
-              title: '群内参与方式',
-              desc: '控制什么时候接话。「连续交流」回复后自动接 90 秒追问；「自然参与」在冷却间隔内顺着话题搭话。',
-              field: r.participationMode,
-              controlHtml: `<select onchange="setOverride('${s.sessionId}','participationMode',this.value)">
-                <option value="silent" ${r.participationMode.effectiveValue === 'silent' ? 'selected' : ''}>完全静默</option>
-                <option value="mention" ${r.participationMode.effectiveValue === 'mention' ? 'selected' : ''}>点名才回应</option>
-                <option value="continuous" ${r.participationMode.effectiveValue === 'continuous' ? 'selected' : ''}>连续交流（推荐）</option>
-                <option value="natural" ${r.participationMode.effectiveValue === 'natural' ? 'selected' : ''}>自然参与</option>
-              </select>`,
-            })}
-            ${renderSettingRow({
-              title: '点名触发条件',
-              desc: '勾选命中的任意一种方式即可触发接话。',
-              field: r.triggers,
-              controlHtml: `<div class="row" style="gap:10px;">
-                <label class="muted row-nowrap"><input type="checkbox" ${trig.atBot ? 'checked' : ''} onchange="toggleTrigger('${s.sessionId}','atBot',this.checked)"> @机器人</label>
-                <label class="muted row-nowrap"><input type="checkbox" ${trig.replyBot ? 'checked' : ''} onchange="toggleTrigger('${s.sessionId}','replyBot',this.checked)"> 回复消息</label>
-                <label class="muted row-nowrap"><input type="checkbox" ${trig.wakeWords ? 'checked' : ''} onchange="toggleTrigger('${s.sessionId}','wakeWords',this.checked)"> 句首叫名字</label>
-                <label class="muted row-nowrap"><input type="checkbox" ${trig.poke ? 'checked' : ''} onchange="toggleTrigger('${s.sessionId}','poke',this.checked)"> 戳一戳</label>
-              </div>`,
-            })}
-            ${renderTagSettingRow({
-              sessionId: s.sessionId,
-              key: 'wakeWordList',
-              title: '句首唤醒词',
-              desc: '仅认发言人自己在句首直接呼叫的名字。输入词后按「回车」或点右侧按钮即可添加，点词上的 × 直接删除。',
-              field: r.wakeWordList,
-              placeholder: '输入唤醒词后按回车添加（如 星见）...',
-            })}
-            ${renderSettingRow({
-              title: '连发合并等待',
-              desc: '「跟随语速」自动学习对方连发停顿，多条碎句合并成一轮送给宿主，并支持撤回更正。',
-              field: r.waitMode,
-              controlHtml: `<select onchange="setOverride('${s.sessionId}','waitMode',this.value)">
-                <option value="adaptive" ${r.waitMode.effectiveValue === 'adaptive' ? 'selected' : ''}>跟随语速（默认）</option>
-                <option value="fixed" ${r.waitMode.effectiveValue === 'fixed' ? 'selected' : ''}>固定等待</option>
-                <option value="instant" ${r.waitMode.effectiveValue === 'instant' ? 'selected' : ''}>立即提交</option>
-              </select>`,
-            })}
-            ${renderSettingRow({
-              title: '触发时自动贴 QQ 表情确认',
-              desc: '命中点名或触发条件后，0.2 秒内先给原消息贴一个小表情（如 👀），让对方知道听见了。',
-              field: r.reactionOnMention,
-              controlHtml: `${selectBool(s.sessionId, 'reactionOnMention', r.reactionOnMention.effectiveValue)}
-                <select onchange="setOverride('${s.sessionId}','reactionEmojiId',this.value)">
-                  <option value="128064" ${r.reactionEmojiId.effectiveValue === '128064' ? 'selected' : ''}>👀 正在看</option>
-                  <option value="10024" ${r.reactionEmojiId.effectiveValue === '10024' ? 'selected' : ''}>✨ 收到</option>
-                  <option value="124" ${r.reactionEmojiId.effectiveValue === '124' ? 'selected' : ''}>👌 OK</option>
-                  <option value="76" ${r.reactionEmojiId.effectiveValue === '76' ? 'selected' : ''}>👍 赞</option>
-                </select>`,
-            })}
-            ${renderSettingRow({
-              title: '多步骤实时先发过渡句',
-              desc: 'Agent 调工具或画图耗时较长时，每干完一小步立刻先发过渡话到 QQ，避免干等。',
-              field: r.multiStepReply,
-              controlHtml: selectBool(s.sessionId, 'multiStepReply', r.multiStepReply.effectiveValue),
-            })}
-            ${renderSettingRow({
-              title: '自然参与活跃度',
-              desc: '仅在「自然参与」模式下生效：一键控制插话积极度、热聊续聊轮数与冷场自动降温退避节奏。',
-              field: r.naturalActivityLevel,
-              controlHtml: `<select onchange="setOverride('${s.sessionId}','naturalActivityLevel',this.value)">
-                <option value="lurker" ${r.naturalActivityLevel.effectiveValue === 'lurker' ? 'selected' : ''}>🫧 潜水观察（克制，戳中好梗才冒泡）</option>
-                <option value="casual" ${r.naturalActivityLevel.effectiveValue === 'casual' ? 'selected' : ''}>💬 熟人群友（推荐，自然读空气接梗）</option>
-                <option value="lively" ${r.naturalActivityLevel.effectiveValue === 'lively' ? 'selected' : ''}>🔥 气氛担当（活跃，爱接话爱斗图）</option>
-              </select>`,
-            })}
-            ${renderSettingRow({
-              title: '群友互 @ / 一对一回复避让',
-              desc: '「自然参与」读空气开关：群友互相 @ 或一对一回复他人时自动避让不抢话（仅默默收进上下文）。',
-              field: r.naturalAvoidPeerChat,
-              controlHtml: selectBool(s.sessionId, 'naturalAvoidPeerChat', r.naturalAvoidPeerChat.effectiveValue),
-            })}
-            ${renderSettingRow({
-              title: '轻量化自然插话（去客服味）',
-              desc: '自然插话时不贴「收到」表情、不强行引用原消息、不 @ 发言人，允许只发表情包/贴表情，并自动短气泡轻排版。',
-              field: r.naturalLightStyle,
-              controlHtml: selectBool(s.sessionId, 'naturalLightStyle', r.naturalLightStyle.effectiveValue),
-            })}
-            ${renderTagSettingRow({
-              sessionId: s.sessionId,
-              key: 'naturalTopics',
-              title: '自然参与关注话题词',
-              desc: '仅在「自然参与」模式下生效：添加关心的话题词后，命中才顺嘴搭话；留空则按活跃度档位与互动语气自然判断。',
-              field: r.naturalTopics,
-              placeholder: '输入话题词后按回车添加（如 画图、星空）...',
-            })}
-            ${renderSettingRow({
-              title: '空 @ 等待补句',
-              desc: '只发了 @机器人 没正文时，等待同一人补下一句的秒数（0 表示关闭）。',
-              field: r.emptyAtWaitSec,
-              controlHtml: `<input type="number" min="0" max="30" value="${r.emptyAtWaitSec.effectiveValue}" style="width:76px;" onchange="setOverride('${s.sessionId}','emptyAtWaitSec',Number(this.value))" /><span class="muted">秒</span>`,
-            })}
-            ${renderSettingRow({
-              title: '免打扰时段',
-              desc: `当前时区 ${STATE.timezone}，时段内不主动接话，本人叫停仍生效。`,
-              field: r.dndEnabled,
-              controlHtml: `${selectBool(s.sessionId, 'dndEnabled', r.dndEnabled.effectiveValue)}
-                <input type="text" value="${r.dndStart.effectiveValue}" style="width:66px;text-align:center;" onchange="setOverride('${s.sessionId}','dndStart',this.value)" />
-                <span class="muted">~</span>
-                <input type="text" value="${r.dndEnd.effectiveValue}" style="width:66px;text-align:center;" onchange="setOverride('${s.sessionId}','dndEnd',this.value)" />`,
-            })}
-          </div>
-
-          <details class="fold" style="margin-top:12px;">
-            <summary>🎛️ 高级节奏、跟聊窗口与限频参数</summary>
-            <div class="fold-body" style="padding:0;">
-              <div class="settings-group" style="border:none;border-radius:0;">
-                ${renderSettingRow({
-                  title: '连发合并基础停顿',
-                  desc: '同一人连发碎句时的基础等待秒数（自适应语速会在此基础上动态微调）。',
-                  field: r.baseWaitSec,
-                  controlHtml: `<input type="number" min="0" max="20" value="${r.baseWaitSec.effectiveValue}" style="width:76px;" onchange="setOverride('${s.sessionId}','baseWaitSec',Number(this.value))" /><span class="muted">秒</span>`,
-                })}
-                ${renderSettingRow({
-                  title: '连续交流跟聊窗口',
-                  desc: '首次回复后允许同一人免 @ 直接追问的时长与最多轮数。',
-                  field: r.followUpWindowSec,
-                  controlHtml: `<input type="number" min="10" max="600" value="${r.followUpWindowSec.effectiveValue}" style="width:76px;" onchange="setOverride('${s.sessionId}','followUpWindowSec',Number(this.value))" /><span class="muted">秒 / 最多</span>
-                    <input type="number" min="1" max="10" value="${r.followUpMaxTurns.effectiveValue}" style="width:64px;" onchange="setOverride('${s.sessionId}','followUpMaxTurns',Number(this.value))" /><span class="muted">轮</span>`,
-                })}
-                ${renderSettingRow({
-                  title: '自然参与取材、防抖与冷却',
-                  desc: '暂存窗口与条数；防抖停顿（等群友聊完一小波停顿几秒再插话，0=不防抖）；冷却间隔（0=不限，连续冷场会自动指数降温）。',
-                  field: r.naturalIntervalMin,
-                  controlHtml: `<input type="number" min="15" max="600" value="${r.naturalWindowSec.effectiveValue}" style="width:62px;" onchange="setOverride('${s.sessionId}','naturalWindowSec',Number(this.value))" /><span class="muted">秒 ·</span>
-                    <input type="number" min="2" max="20" value="${r.naturalMaxMsgs.effectiveValue}" style="width:52px;" onchange="setOverride('${s.sessionId}','naturalMaxMsgs',Number(this.value))" /><span class="muted">条 · 防抖</span>
-                    <input type="number" min="0" max="15" value="${r.naturalDebounceSec.effectiveValue}" style="width:52px;" onchange="setOverride('${s.sessionId}','naturalDebounceSec',Math.max(0, Number(this.value)||0))" /><span class="muted">秒 · 冷却</span>
-                    <input type="number" min="0" max="60" value="${r.naturalIntervalMin.effectiveValue}" style="width:52px;" onchange="setOverride('${s.sessionId}','naturalIntervalMin',Math.max(0, Number(this.value)||0))" /><span class="muted">分</span>`,
-                })}
-                ${renderSettingRow({
-                  title: '每分钟回复限频（防刷屏）',
-                  desc: '同一发言人每分钟最多触发多少轮回复（0 表示不附加本地限制）。',
-                  field: r.rateLimitPerMinute,
-                  controlHtml: `<input type="number" min="0" max="60" value="${r.rateLimitPerMinute.effectiveValue}" style="width:76px;" onchange="setOverride('${s.sessionId}','rateLimitPerMinute',Number(this.value))" /><span class="muted">轮/分</span>`,
-                })}
-              </div>
-            </div>
-          </details>
-        `;
-      } else if (ACTIVE_SESS_SUBTAB === 'express') {
-        box.innerHTML = `
-          <div class="settings-group">
-            ${renderSettingRow({
-              title: '表情类型权限',
-              desc: '控制本会话允许发哪类表情。设为「仅自定义表情库」会自动拦截官方小黄脸；设为「仅官方小黄脸」会自动拦截自定义表情包。',
-              field: r.emojiStyle,
-              controlHtml: `<select onchange="setOverride('${s.sessionId}','emojiStyle',this.value)">
-                <option value="both" ${r.emojiStyle.effectiveValue === 'both' ? 'selected' : ''}>全部允许（官方小黄脸 + 自定义表情库）</option>
-                <option value="custom-only" ${r.emojiStyle.effectiveValue === 'custom-only' ? 'selected' : ''}>仅使用自定义表情库</option>
-                <option value="official-only" ${r.emojiStyle.effectiveValue === 'official-only' ? 'selected' : ''}>仅使用 QQ 官方小黄脸</option>
-                <option value="off" ${r.emojiStyle.effectiveValue === 'off' ? 'selected' : ''}>关闭所有表情（纯文字）</option>
-              </select>`,
-            })}
-            ${renderSettingRow({
-              title: '发送表情频率',
-              desc: '控制 Agent 在本会话聊天时发表情/斗图的积极程度，修改后下一句立刻生效。',
-              field: r.emojiFrequency,
-              controlHtml: `<select onchange="setOverride('${s.sessionId}','emojiFrequency',this.value)">
-                <option value="off" ${r.emojiFrequency.effectiveValue === 'off' ? 'selected' : ''}>关闭（不主动发表情）</option>
-                <option value="rare" ${r.emojiFrequency.effectiveValue === 'rare' ? 'selected' : ''}>偶尔（约 20%，克制点缀）</option>
-                <option value="normal" ${r.emojiFrequency.effectiveValue === 'normal' ? 'selected' : ''}>适中（约 50%，自然聊天）</option>
-                <option value="frequent" ${r.emojiFrequency.effectiveValue === 'frequent' ? 'selected' : ''}>高频（约 80%，活泼爱斗图）</option>
-                <option value="always" ${r.emojiFrequency.effectiveValue === 'always' ? 'selected' : ''}>每轮都带（100%，几乎每句配表情）</option>
-              </select>`,
-            })}
-            ${renderSettingRow({
-              title: '自定义表情最短冷却（防刷屏）',
-              desc: '限制同一会话两次发送自定义表情包的最短间隔秒数（0 表示不限制，填如 30 秒则 30 秒内最多发 1 张）。',
-              field: r.stickerCooldownSec,
-              controlHtml: `<input type="number" min="0" max="600" value="${r.stickerCooldownSec.effectiveValue}" style="width:78px;" onchange="setOverride('${s.sessionId}','stickerCooldownSec',Math.max(0, Number(this.value)||0))" /><span class="muted">秒</span>`,
-            })}
-            ${renderSettingRow({
-              title: '本人请求生图',
-              desc: '仅本人能发起，完成后投递到本会话。群内作品全群可见。在账号默认设置登记已授权工作流。',
-              field: r.imageGenEnabled,
-              controlHtml: selectBool(s.sessionId, 'imageGenEnabled', r.imageGenEnabled.value),
-            })}
-            ${renderSettingRow({
-              title: '本人请求视频',
-              desc: '仅本人能发起，须有已授权的视频工作流且接入端支持发视频。',
-              field: r.videoGenEnabled,
-              controlHtml: selectBool(s.sessionId, 'videoGenEnabled', r.videoGenEnabled.value),
-            })}
-            ${renderSettingRow({
-              title: '将创作交给后台子代理',
-              desc: '宿主支持后台派发时，桥先登记任务再交给原会话。可在实时流停止投递，已生成的作品留在本机。',
-              field: r.offloadCreativeToSubagent,
-              controlHtml: selectBool(s.sessionId, 'offloadCreativeToSubagent', r.offloadCreativeToSubagent.effectiveValue),
-            })}
-            ${renderSettingRow({
-              title: '语音回复',
-              desc: '只按本会话的语音使用权限发送语音条。',
-              field: r.voiceReply,
-              controlHtml: `<select onchange="setOverride('${s.sessionId}','voiceReply',this.value)">
-                ${[['off','关闭'],['explicit','明确要求时'],['short-auto','明确要求或适合的短句']].map(([k, label]) =>
-                  `<option value="${k}" ${r.voiceReply.value === k ? 'selected' : ''}>${label}</option>`).join('')}
-              </select>`,
-            })}
-            ${renderSettingRow({
-              title: '发语音时是否附带文字',
-              desc: '「智能去重」在发出 QQ 语音条后自动隐藏重复的短句文案（长文、列表、代码或链接仍会保留文字），更像真人发语音。',
-              field: r.voiceWithText,
-              controlHtml: `<select onchange="setOverride('${s.sessionId}','voiceWithText',this.value)">
-                <option value="auto" ${r.voiceWithText.effectiveValue === 'auto' ? 'selected' : ''}>智能去重（推荐：短句只发语音，长文保留文字）</option>
-                <option value="voice-only" ${r.voiceWithText.effectiveValue === 'voice-only' ? 'selected' : ''}>仅发语音条（发语音后一律不发文字）</option>
-                <option value="both" ${r.voiceWithText.effectiveValue === 'both' ? 'selected' : ''}>语音 + 文字同时发送</option>
-              </select>`,
-            })}
-            ${renderSettingRow({
-              title: '长文字回复策略',
-              desc: '「按语义分段」会在保留代码块与链接的前提下，每约 220 字错峰发一条，更像真人打字。',
-              field: r.longText,
-              controlHtml: `<select onchange="setOverride('${s.sessionId}','longText',this.value)">
-                <option value="single" ${r.longText.effectiveValue === 'single' ? 'selected' : ''}>整条优先</option>
-                <option value="segmented" ${r.longText.effectiveValue === 'segmented' ? 'selected' : ''}>按语义分段</option>
-              </select>`,
-            })}
-            ${renderSettingRow({
-              title: '回复时引用原消息',
-              desc: '群聊建议开启，私聊建议关闭；多段回复仅第一段引用，避免刷屏。',
-              field: r.quoteOriginal,
-              controlHtml: selectBool(s.sessionId, 'quoteOriginal', r.quoteOriginal.effectiveValue),
-            })}
-            ${renderSettingRow({
-              title: '回复时 @ 发言人',
-              desc: '仅群聊生效，只 @ 本轮实际发言人，绝不 @ 全体。',
-              field: r.atSender,
-              controlHtml: selectBool(s.sessionId, 'atSender', r.atSender.effectiveValue),
-            })}
-            ${renderSettingRow({
-              title: '自动转写来信语音',
-              desc: '优先走 OneBot 网关自带转写，不支持时自动走「QQ 工具与表情」页配置的 ASR 兜底。',
-              field: r.asrAutoTranscribe,
-              controlHtml: selectBool(s.sessionId, 'asrAutoTranscribe', r.asrAutoTranscribe.effectiveValue),
-            })}
-            ${renderSettingRow({
-              title: '入站图片多模态直喂',
-              desc: '开启后自动把收到的 QQ 图片与被引用纯图缓存落盘（上限 16 MiB），直接送入 DSH 多模态理解。',
-              field: r.visionAutoUnderstand,
-              controlHtml: selectBool(s.sessionId, 'visionAutoUnderstand', r.visionAutoUnderstand.effectiveValue),
-            })}
-            ${renderSettingRow({
-              title: '平台原生 Markdown',
-              desc: '仅官方 QQ 机器人获准后可用，不支持时自动降级为纯文本。',
-              field: r.nativeMarkdown,
-              controlHtml: selectBool(s.sessionId, 'nativeMarkdown', r.nativeMarkdown.effectiveValue),
-            })}
-            ${renderSettingRow({
-              title: '允许戳一戳互动',
-              desc: '通道支持时允许 Agent 使用 qq_send_poke 主动回戳。',
-              field: r.pokeBack,
-              controlHtml: selectBool(s.sessionId, 'pokeBack', r.pokeBack.effectiveValue),
-            })}
-          </div>
-        `;
-      } else if (ACTIVE_SESS_SUBTAB === 'perms') {
-        box.innerHTML = `
-          <div class="col" style="gap:14px;">
-            <div class="subpanel col">
-              <strong style="font-size:13.5px;">允许接话的群成员</strong>
-              <select onchange="setMemberScope('${s.sessionId}', this)">
-                <option value="all" ${s.memberScope === 'all' ? 'selected' : ''}>全群成员</option>
-                <option value="selected" ${s.memberScope === 'selected' ? 'selected' : ''}>仅选定成员</option>
-              </select>
-              <div class="muted">${s.memberScope === 'selected' ? '名单为空时暂停所有普通接话。名单非空时仅本人及名单内成员可以接话。' : '全群可接话，屏蔽名单仍然生效。添加成员将切换为仅选定。'}</div>
-              <div class="row">
-                <input type="text" id="allow-member-in" placeholder="输入允许的 QQ 号" style="width:200px;" />
-                <button class="btn sm" onclick="addListMember('${s.sessionId}','allowedMembers','allow-member-in')">+ 添加</button>
-              </div>
-              <div class="chip-wrap">${(s.allowedMembers || []).map(id => `<span class="badge ok">${escapeHtml(id)} <a style="cursor:pointer;margin-left:3px;" onclick="removeListMember('${s.sessionId}','allowedMembers','${id}')">×</a></span>`).join('') || '<span class="muted">名单为空</span>'}</div>
-            </div>
-
-            <div class="grid-2">
-              <div class="subpanel col">
-                <strong style="font-size:13.5px;">🤖 群内机器人降权名单（is_bot）</strong>
-                <div class="muted">防机器人互刷。本人也可在 QQ 群直接发 <code>/isbot QQ号</code>。</div>
-                <div class="row">
-                  <input type="text" id="bot-member-in" placeholder="其他机器人 QQ 号" style="flex:1;" />
-                  <button class="btn sm" onclick="addListMember('${s.sessionId}','botMembers','bot-member-in')">+ 标记</button>
-                </div>
-                <div class="chip-wrap">${s.botMembers.map(id => `<span class="badge warn">${escapeHtml(id)} <a style="cursor:pointer;margin-left:3px;" onclick="removeListMember('${s.sessionId}','botMembers','${id}')">×</a></span>`).join('') || '<span class="muted">暂无</span>'}</div>
-              </div>
-
-              <div class="subpanel col">
-                <strong style="font-size:13.5px;">🚫 屏蔽名单（黑名单）</strong>
-                <div class="muted">屏蔽优先于所有规则，绝不接话。</div>
-                <div class="row">
-                  <input type="text" id="block-member-in" placeholder="要屏蔽的 QQ 号" style="flex:1;" />
-                  <button class="btn danger sm" onclick="addListMember('${s.sessionId}','blockedMembers','block-member-in')">+ 屏蔽</button>
-                </div>
-                <div class="chip-wrap">${s.blockedMembers.map(id => `<span class="badge danger">${escapeHtml(id)} <a style="cursor:pointer;margin-left:3px;" onclick="removeListMember('${s.sessionId}','blockedMembers','${id}')">×</a></span>`).join('') || '<span class="muted">暂无</span>'}</div>
-              </div>
-            </div>
-          </div>
-        `;
-      } else {
-        box.innerHTML = `
-          <div class="subpanel col">
-            <div class="muted">试算当前规则对一句模拟消息的判定结果（纯本地推演，不调用宿主，绝不发往 QQ）。</div>
-            <div class="row">
-              <select id="sim-role"><option value="friend">群友发言</option><option value="blocked">屏蔽成员</option><option value="owner">本人发言</option><option value="bot">其他机器人</option></select>
-              <label class="muted row-nowrap"><input type="checkbox" id="sim-at" checked> @机器人</label>
-              <label class="muted row-nowrap"><input type="checkbox" id="sim-followup"> 跟聊窗口内</label>
-              <label class="muted row-nowrap"><input type="checkbox" id="sim-quote"> 附同群引用</label>
-              <input type="text" id="sim-text" value="今天晚上去看星星吗" style="flex:1;min-width:180px;" />
-              <button class="btn primary sm" onclick="runRuleSimulation('${s.sessionId}',true)">单轮试算</button>
-            </div>
-            <div class="row">
-              <label>虚构成员 <input id="sim-sender" value="甲" style="width:65px"></label>
-              <label>间隔秒数 <input type="number" id="sim-elapsed" value="10" min="0" max="86400" style="width:76px"></label>
-              <label>引用第几轮 <input type="number" min="1" max="40" id="sim-ref" style="width:60px"></label>
-              <label><input type="checkbox" id="sim-multi" checked> 同群机器人对照</label>
-              <label><input type="checkbox" id="sim-only-at"> 模拟仅收 @</label>
-              <button class="btn sm" onclick="runRuleSimulation('${s.sessionId}',false)">追加一轮</button>
-              <button class="btn sm" onclick="resetRehearsal()">清空预演</button>
-              <div class="muted">只使用虚构消息。可用 #话题# 区分内容，勾选 @ 只点名当前机器人。最多 40 轮。</div>
-            </div>
-            <div class="grid-2" id="sim-result-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));"></div>
-          </div>
-        `;
-      }
-    }
-
-    // ==================== 4. QQ 工具与表情（含分页表情库画廊） ====================
-    let ACTIVE_TOOL_TAB = 'stickers';
-    let STK_PAGE = 1;
-    let STK_PAGE_SIZE = 24;
-    let STK_BATCH_MODE = false;
-    const STK_SELECTED = new Set();
-
-    function switchToolTab(id) {
-      ACTIVE_TOOL_TAB = id;
-      document.querySelectorAll('[data-tooltab]').forEach(el => el.classList.toggle('active', el.dataset.tooltab === id));
-      document.getElementById('tool-pane-stickers').style.display = id === 'stickers' ? 'flex' : 'none';
-      document.getElementById('tool-pane-mcp').style.display = id === 'mcp' ? 'flex' : 'none';
-      document.getElementById('tool-pane-asr').style.display = id === 'asr' ? 'flex' : 'none';
-      if (id === 'mcp') renderMcpPanel();
-    }
-
-    function getFilteredStickers() {
-      const q = (document.getElementById('stk-search')?.value || '').trim().toLowerCase();
-      const emo = document.getElementById('stk-emotion-filter')?.value || '';
-      return (STATE?.stickers || []).filter(s => {
-        if (emo && s.emotion !== emo) return false;
-        if (!q) return true;
-        return `${s.name} ${s.emotion} ${s.character} ${(s.tags || []).join(' ')}`.toLowerCase().includes(q);
-      });
-    }
-
-    function renderTools() {
-      if (STATE.asrFallbackConfig) {
-        const aEn = document.getElementById('asr-enabled');
-        const aUrl = document.getElementById('asr-url');
-        const aMod = document.getElementById('asr-model');
-        if (aEn) aEn.checked = Boolean(STATE.asrFallbackConfig.enabled);
-        if (aUrl && document.activeElement !== aUrl) aUrl.value = STATE.asrFallbackConfig.endpointUrl || '';
-        if (aMod && document.activeElement !== aMod) aMod.value = STATE.asrFallbackConfig.model || 'FunAudioLLM/SenseVoiceSmall';
-      }
-      if (STATE.stickerSearchConfig) {
-        const sDir = document.getElementById('stk-folder-path');
-        if (sDir && document.activeElement !== sDir) sDir.value = STATE.stickerSearchConfig.localFolderPath || '';
-      }
-
-      const cntBadge = document.getElementById('tool-sticker-count');
-      if (cntBadge) cntBadge.textContent = String((STATE.stickers || []).length);
-
-      // 更新情绪下拉与快捷分组胶囊条
-      const emoSel = document.getElementById('stk-emotion-filter');
-      const pillsEl = document.getElementById('stk-group-pills');
-      const allStickers = STATE.stickers || [];
-      const countMap = new Map();
-      for (const s of allStickers) {
-        const key = (s.emotion || '日常').trim() || '日常';
-        countMap.set(key, (countMap.get(key) || 0) + 1);
-      }
-      const emotions = Array.from(countMap.entries())
-        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-CN'));
-      const curEmo = emoSel ? emoSel.value : '';
-      if (emoSel) {
-        emoSel.innerHTML = '<option value="">全部情绪分类</option>' + emotions.map(([e, n]) => `<option value="${escapeHtml(e)}">${escapeHtml(e)} (${n})</option>`).join('');
-        if (countMap.has(curEmo)) emoSel.value = curEmo;
-      }
-      if (pillsEl) {
-        const activeEmo = emoSel ? emoSel.value : '';
-        pillsEl.innerHTML = allStickers.length
-          ? `<button type="button" class="stk-pill ${!activeEmo ? 'active' : ''}" onclick="selectStickerGroup('')">全部 <span class="cnt">${allStickers.length}</span></button>` +
-            emotions.map(([e, n]) =>
-              `<button type="button" class="stk-pill ${activeEmo === e ? 'active' : ''}" onclick="selectStickerGroup('${escapeHtml(e)}')">${escapeHtml(e)} <span class="cnt">${n}</span></button>`
-            ).join('')
-          : '';
-      }
-
-      renderStickerGallery();
-    }
-
-    function selectStickerGroup(emo) {
-      const emoSel = document.getElementById('stk-emotion-filter');
-      if (emoSel) emoSel.value = emo;
-      STK_PAGE = 1;
-      renderTools();
-    }
-
-    async function runAutoGroupStickers() {
-      const msg = document.getElementById('stk-import-msg');
-      const hasDefault = (STATE?.stickers || []).some(s => !s.emotion || s.emotion === '日常' || s.emotion === '未分类');
-      let scope = 'default-only';
-      if (!hasDefault) {
-        if (!confirm('当前没有标为「日常/未分类」的表情，是否按文件名语义对全部表情重新自动分组？')) return;
-        scope = 'all';
-      }
-      if (msg) { msg.style.display = 'block'; msg.style.color = 'var(--muted)'; msg.textContent = '✨ 正在按文件名语义自动分组...'; }
-      const res = await api('/api/stickers/auto-group', { scope });
-      if (msg) {
-        msg.style.display = 'block';
-        msg.style.color = res.ok ? 'var(--ok)' : 'var(--danger)';
-        msg.textContent = `✨ ${res.detail || '自动分组完成'}`;
-      }
-      await refreshState();
-    }
-
-    async function openStickersFolder() {
-      const msg = document.getElementById('stk-import-msg');
-      const res = await api('/api/stickers/open-folder', {});
-      if (msg) {
-        msg.style.display = 'block';
-        msg.style.color = res.ok ? 'var(--ok)' : 'var(--danger)';
-        msg.textContent = `${res.ok ? '🗂️' : '❌'} ${res.detail || ''}`;
-      }
-    }
-
-    function renderStickerGallery() {
-      const all = getFilteredStickers();
-      const total = all.length;
-      const totalPages = Math.max(1, Math.ceil(total / STK_PAGE_SIZE));
-      if (STK_PAGE > totalPages) STK_PAGE = totalPages;
-      if (STK_PAGE < 1) STK_PAGE = 1;
-
-      const startIdx = (STK_PAGE - 1) * STK_PAGE_SIZE;
-      const pageItems = all.slice(startIdx, startIdx + STK_PAGE_SIZE);
-
-      const sumEl = document.getElementById('stk-filter-summary');
-      if (sumEl) {
-        sumEl.textContent = total === (STATE?.stickers?.length || 0)
-          ? `共 ${total} 张`
-          : `筛选出 ${total} / ${STATE?.stickers?.length || 0} 张`;
-      }
-      const batchCnt = document.getElementById('stk-batch-count');
-      if (batchCnt) batchCnt.textContent = `已选 ${STK_SELECTED.size} 张`;
-
-      const listEl = document.getElementById('stickers-list');
-      listEl.innerHTML = pageItems.length ? pageItems.map(s => {
-        const picked = STK_SELECTED.has(s.id);
-        return `
-          <div class="sticker-card ${picked ? 'picked' : ''}" onclick="${STK_BATCH_MODE ? `toggleStickerSelect('${s.id}')` : ''}">
-            ${STK_BATCH_MODE ? `<input type="checkbox" class="sticker-check" ${picked ? 'checked' : ''} onclick="event.stopPropagation();toggleStickerSelect('${s.id}')" />` : ''}
-            <div class="sticker-thumb">
-              ${!STK_BATCH_MODE ? `
-                <div class="sticker-actions">
-                  <button class="sticker-act-btn" onclick="event.stopPropagation();renameSticker('${s.id}','${escapeHtml(s.name)}')" title="改名">✎</button>
-                  <button class="sticker-act-btn del" onclick="event.stopPropagation();deleteSticker('${s.id}')" title="删除">✕</button>
-                </div>
-              ` : ''}
-              ${s.filePath ? `<img src="/api/stickers/file/${encodeURIComponent(s.id)}" alt="${escapeHtml(s.name)}" loading="lazy" />` : escapeHtml(s.emojiPreview || '🖼️')}
-            </div>
-            <div class="sticker-meta">
-              <div class="sticker-name" title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</div>
-              <div class="sticker-sub">
-                <span class="badge" style="font-size:10.5px;padding:1px 6px;">${escapeHtml(s.emotion)}</span>
-              </div>
-            </div>
-          </div>
-        `;
-      }).join('') : '<div class="muted" style="grid-column:1/-1;text-align:center;padding:40px;">暂无匹配的表情包。点击右上角「📤 批量选图」或「📂 选文件夹导入」快速入库。</div>';
-
-      // 分页控制条
-      const pagerEl = document.getElementById('stk-pager');
-      if (total <= STK_PAGE_SIZE) {
-        pagerEl.innerHTML = total ? `<span class="muted">已显示全部 ${total} 张表情</span>` : '';
-      } else {
-        const endNum = Math.min(startIdx + STK_PAGE_SIZE, total);
-        pagerEl.innerHTML = `
-          <span class="muted">显示第 ${startIdx + 1}–${endNum} 张，共 ${total} 张</span>
-          <div class="row" style="gap:6px;">
-            <button class="btn xs" ${STK_PAGE <= 1 ? 'disabled style="opacity:.45;cursor:not-allowed;"' : ''} onclick="goStickerPage(1)">« 首页</button>
-            <button class="btn xs" ${STK_PAGE <= 1 ? 'disabled style="opacity:.45;cursor:not-allowed;"' : ''} onclick="goStickerPage(${STK_PAGE - 1})">‹ 上一页</button>
-            <span class="badge accent">第 ${STK_PAGE} / ${totalPages} 页</span>
-            <button class="btn xs" ${STK_PAGE >= totalPages ? 'disabled style="opacity:.45;cursor:not-allowed;"' : ''} onclick="goStickerPage(${STK_PAGE + 1})">下一页 ›</button>
-            <button class="btn xs" ${STK_PAGE >= totalPages ? 'disabled style="opacity:.45;cursor:not-allowed;"' : ''} onclick="goStickerPage(${totalPages})">末页 »</button>
-          </div>
-        `;
-      }
-    }
-
-    function goStickerPage(p) {
-      STK_PAGE = p;
-      renderStickerGallery();
-      document.getElementById('tool-pane-stickers')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-    function toggleStickerBatchMode() {
-      STK_BATCH_MODE = !STK_BATCH_MODE;
-      if (!STK_BATCH_MODE) STK_SELECTED.clear();
-      document.getElementById('stk-batch-bar').style.display = STK_BATCH_MODE ? 'flex' : 'none';
-      document.getElementById('btn-stk-batch').textContent = STK_BATCH_MODE ? '完成批量' : '☑ 批量管理';
-      renderStickerGallery();
-    }
-    function toggleStickerSelect(id) {
-      if (STK_SELECTED.has(id)) STK_SELECTED.delete(id);
-      else STK_SELECTED.add(id);
-      renderStickerGallery();
-    }
-    function selectCurrentPageStickers() {
-      const all = getFilteredStickers();
-      const start = (STK_PAGE - 1) * STK_PAGE_SIZE;
-      for (const s of all.slice(start, start + STK_PAGE_SIZE)) STK_SELECTED.add(s.id);
-      renderStickerGallery();
-    }
-    async function batchRetagStickers() {
-      const ids = Array.from(STK_SELECTED);
-      if (!ids.length) { alert('请先勾选至少一张表情'); return; }
-      const emotion = prompt(`为选中的 ${ids.length} 张表情统一设置情绪标签（如 开心 / 委屈 / 搞怪）：`, '开心');
-      if (!emotion?.trim()) return;
-      await api('/api/stickers/batch-manage', { action: 'emotion', ids, emotion: emotion.trim() });
-      STK_SELECTED.clear();
-      await refreshState();
-    }
-    async function batchDeleteStickers() {
-      const ids = Array.from(STK_SELECTED);
-      if (!ids.length) { alert('请先勾选至少一张表情'); return; }
-      if (!confirm(`确定删除选中的 ${ids.length} 张自定义表情吗？`)) return;
-      await api('/api/stickers/batch-manage', { action: 'delete', ids });
-      STK_SELECTED.clear();
-      await refreshState();
-    }
-
-    // ==================== 5. 实时流与日志 ====================
-    function renderStreamFilterOptions() {
-      const sel = document.getElementById('stream-sess-filter');
-      if (!sel) return;
-      const cur = sel.value;
-      sel.innerHTML = '<option value="">全部会话</option>' + STATE.sessions.map(s =>
-        `<option value="${escapeHtml(s.sessionId)}">${escapeHtml(STATE.accounts.find(a => a.accountId === s.accountId)?.remark || s.accountId)} · ${escapeHtml(s.remark || s.name)}</option>`
-      ).join('');
-      sel.value = cur;
-    }
-
-    function tagBadgeClass(tag) {
-      if (tag === '发送失败') return 'danger';
-      if (tag === '回执未知') return 'warn';
-      if (tag === '已接话' || tag === '回复已发' || tag === '过渡句已发' || tag === '本人绑定核验') return 'ok';
-      if (tag === '等待连发' || tag === '机器人降权' || tag === '群放行申请') return 'warn';
-      if (tag === '已急停拦截' || tag === '限频拦截' || tag === '本人叫停投递') return 'danger';
-      return '';
-    }
-
-    function renderTasks() {
-      const panel = document.getElementById('delivery-tasks');
-      const flt = document.getElementById('stream-sess-filter')?.value || '';
-      const tasks = (STATE.tasks || []).filter(t => !flt || t.sessionId === flt);
-      const labels = { pending: '等待作品', 'paused-ambiguous': '已暂停，待确认', sending: '已交出，等待回执', accepted: '接口已接受',
-        failed: '发送失败', unknown: '回执未知，不重发', cancelled: '已停止投递', simulated: '模拟已完成' };
-      panel.hidden = !tasks.length;
-      panel.style.display = tasks.length ? '' : 'none';
-      const waiting = t => ['pending', 'paused-ambiguous'].includes(t.deliveryStatus);
-      const visible = [...tasks.filter(waiting), ...tasks.filter(t => !waiting(t)).slice(0, 12)];
-      const progress = { queued: '尚未派发', submitted: '已交宿主', running: '生成中', completed: '完成', failed: '未生成',
-        cancelled: '已取消', 'cancel-requested': '已请求中断，待核实' };
-      const actionButton = (t, action, name) => '<button class="btn sm" data-task="' +
-        escapeHtml(t.taskId) + '" data-action="' + action + '">' + name + '</button>';
-      panel.innerHTML = '<strong>作品投递</strong>' + visible.map(t => `
-        <div class="row">
-          <span>${t.origin === 'simulation' ? '模拟 · ' : ''}${t.type === 'image-gen' ? '图片' : '视频'} · ${escapeHtml(t.sessionId)} · ${escapeHtml(t.taskId.slice(-8))}</span>
-          <span class="muted">${escapeHtml(progress[t.progress] || t.progress)} · ${escapeHtml(labels[t.deliveryStatus] || t.deliveryStatus)}
-            ${escapeHtml(t.cancelGenerationDetail || t.cancelReason || t.messageId || '')}</span>
-          ${waiting(t) && t.progress === 'queued' ? actionButton(t, 'edit', '修改请求') : ''}
-          ${t.deliveryStatus === 'paused-ambiguous' ? actionButton(t, 'resume', '继续所选') : ''}
-          ${waiting(t) ? actionButton(t, 'stop', t.progress === 'queued' ? '移出队列' : '只停投') : ''}
-          ${(waiting(t) || t.deliveryStatus === 'cancelled') && ['running','submitted'].includes(t.progress) ? actionButton(t, 'cancel', '取消生成并停投') : ''}
-        </div>`).join('');
-      panel.querySelectorAll('[data-task]').forEach(btn => btn.onclick = async () => {
-        btn.disabled = true;
-        const action = btn.dataset.action;
-        const task = tasks.find(t => t.taskId === btn.dataset.task);
-        try {
-          const text = action === 'edit' ? prompt('输入完整的新创作请求，作品类型与目标保持不变') : undefined;
-          if (action === 'edit' && !text) return;
-          const res = await api('/api/tasks/operate', { taskId: task.taskId, sessionId: task.sessionId, action, text });
-          if (!res.ok || action === 'cancel') alert(res.detail);
-        } finally { btn.disabled = false; await refreshState(); }
-      });
-    }
-
-    function renderLiveStream(forceScroll) {
-      renderTasks();
-      const box = document.getElementById('stream-list');
-      if (!box) return;
-      const flt = document.getElementById('stream-sess-filter')?.value || '';
-      const autoScroll = document.getElementById('autoscroll-toggle')?.checked ?? true;
-      const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
-
-      const items = (STATE.liveStream || []).filter(m => !flt || m.sessionId === flt).slice(-120);
-      box.innerHTML = items.length ? items.map(m => `
-        <div class="stream-row ${m.direction}">
-          <span class="muted mono" style="background:none;padding:0;">${new Date(m.timestamp).toLocaleTimeString()}</span>
-          <div style="min-width:0;">
-            <strong style="font-size:12.5px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(m.senderName)}</strong>
-            <span class="muted" style="font-size:11px;">${escapeHtml(m.sessionId)}</span>
-          </div>
-          <div style="min-width:0;word-break:break-word;">
-            <div>${escapeHtml(m.text)}</div>
-            ${m.detail ? `<div class="muted" style="font-size:11.5px;margin-top:2px;">${escapeHtml(m.detail)}</div>` : ''}
-          </div>
-          <span class="badge ${tagBadgeClass(m.tag)}">${escapeHtml(m.tag)}</span>
-        </div>
-      `).join('') : '<div class="muted" style="text-align:center;padding:48px;">暂无实时收发记录。当 QQ 收到或发出消息时，会实时滚入这里。</div>';
-
-      if (forceScroll || (autoScroll && nearBottom)) box.scrollTop = box.scrollHeight;
-    }
-
-    function renderLogs() {
-      const flt = document.getElementById('log-filter')?.value || 'all';
-      const rows = (STATE.diagnostics || []).filter(d => flt === 'all' || d.outcome === flt);
-      document.getElementById('logs-tbody').innerHTML = rows.length ? rows.map(d => `
-        <tr>
-          <td class="muted">${new Date(d.timestamp).toLocaleTimeString()}</td>
-          <td><code>${escapeHtml(d.sessionId)}</code></td>
-          <td>${escapeHtml(d.stage)}</td>
-          <td><span class="badge ${d.outcome === 'delivered' || d.outcome === 'passed' ? 'ok' : d.outcome === 'failed' || d.outcome === 'blocked' ? 'danger' : 'warn'}">${escapeHtml(d.outcome)}</span></td>
-          <td><code>${escapeHtml(d.reasonCode)}</code></td>
-          <td>${escapeHtml(d.summary)}</td>
-          <td class="muted">${d.latencyMs ? d.latencyMs + 'ms' : '-'}</td>
-        </tr>
-      `).join('') : '<tr><td colspan="7" class="muted" style="text-align:center;padding:28px;">暂无运行记录</td></tr>';
-    }
-
-    // ==================== 交互操作 ====================
-    async function toggleGlobalSwitch() { await api('/api/global-switch', { enabled: !STATE.globalEnabled }); await refreshState(); }
-    async function syncBrowserTimezone() {
-      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
-      await api('/api/timezone', { timezone: tz }); await refreshState();
-    }
-    async function toggleLiveStream() { await api('/api/live-stream-toggle', { enabled: document.getElementById('stream-toggle').checked }); await refreshState(); }
-    async function decideApproval(requestId, approve, templateId) { await api('/api/approvals/decide', { requestId, approve, templateId }); await refreshState(); }
-
-    function toggleAddAccountForm() {
-      const el = document.getElementById('add-account-card');
-      el.style.display = el.style.display === 'none' ? 'flex' : 'none';
-    }
-    async function submitNewAccount() {
-      const res = await api('/api/accounts/add', {
-        remark: document.getElementById('new-acc-remark').value.trim() || '新 QQ 账号',
-        botDisplayName: document.getElementById('new-acc-name').value.trim() || 'QQ 机器人',
-        botSelfId: document.getElementById('new-acc-botid').value.trim(),
-        adapterKind: document.getElementById('new-acc-adapter').value,
-        driverId: document.getElementById('new-acc-driver').value,
-        agentName: 'Default-Agent',
-        soulId: null,
-      });
-      if (res.ok && res.account) SELECTED_ACCOUNT_ID = res.account.accountId;
-      toggleAddAccountForm();
-      await refreshState();
-    }
-    async function toggleAccountPause() { const a = getSelectedAccount(); await api('/api/accounts/update', { accountId: a.accountId, paused: !a.paused }); await refreshState(); }
-    async function saveAutoReconnect() { const a = getSelectedAccount(); if (!a) return; await api('/api/accounts/update', { accountId: a.accountId, autoReconnect: document.getElementById('acc-autoreconnect').checked }); }
-    async function removeCurrentAccount() {
-      const a = getSelectedAccount();
-      if (!a || !confirm(`确定删除账号「${a.remark}」及其所有会话规则吗？`)) return;
-      await api('/api/accounts/remove', { accountId: a.accountId });
-      SELECTED_ACCOUNT_ID = '';
-      await refreshState();
-    }
-
-    async function loadRemoteHostWorkspaces() {
-      const acc = getSelectedAccount(); if (!acc) return;
-      const st = document.getElementById('ws-fetch-status');
-      st.style.color = 'var(--muted)'; st.textContent = '拉取中...';
-      const res = await api('/api/drivers/workspaces', { accountId: acc.accountId });
-      if (!res.ok) { st.style.color = 'var(--warn)'; st.textContent = `⚠ ${res.detail}`; return; }
-      CACHED_WORKSPACES = res.items || [];
-      const sel = document.getElementById('host-ws-select');
-      sel.innerHTML = CACHED_WORKSPACES.length
-        ? CACHED_WORKSPACES.map(w => `<option value="${escapeHtml(w.workspaceId)}">📁 ${escapeHtml(w.title)}${w.path ? ' · ' + escapeHtml(w.path) : ''}</option>`).join('')
-        : '<option value="">宿主暂无工作区，可在下方手动填路径</option>';
-      if (acc.workspaceId && CACHED_WORKSPACES.some(w => w.workspaceId === acc.workspaceId)) sel.value = acc.workspaceId;
-      st.style.color = 'var(--ok)'; st.textContent = `✅ 已拉取 ${CACHED_WORKSPACES.length} 个工作区`;
-    }
-    function pickHostWorkspace() {
-      const id = document.getElementById('host-ws-select').value;
-      const ws = CACHED_WORKSPACES.find(w => w.workspaceId === id);
-      if (ws?.path) document.getElementById('acc-workspace-input').value = ws.path;
-    }
-    async function saveSelectedHostWorkspace() {
-      const acc = getSelectedAccount(); if (!acc) return;
-      const id = document.getElementById('host-ws-select').value;
-      const ws = CACHED_WORKSPACES.find(w => w.workspaceId === id);
-      if (!ws) { alert('请先点右上角「🔄 拉取工作区」'); return; }
-      await api('/api/accounts/update', { accountId: acc.accountId, workspaceId: ws.workspaceId, workspaceName: ws.title, workspaceDir: ws.path || acc.workspaceDir });
-      document.getElementById('ws-fetch-status').textContent = `✅ 已绑定工作区「${ws.title}」`;
-      await refreshState();
-    }
-    async function saveAccountResponder() {
-      const acc = getSelectedAccount(); if (!acc) return;
-      await api('/api/accounts/update', { accountId: acc.accountId, workspaceDir: document.getElementById('acc-workspace-input').value.trim() });
-      await refreshState();
-    }
-    async function saveRealDriver(target) {
-      const acc = getSelectedAccount();
-      if (target === 'dshConnector') {
-        await api('/api/drivers/config', {
-          target,
-          endpointUrl: document.getElementById('real-dshc-url').value.trim(),
-          token: document.getElementById('real-dshc-token').value.trim() || undefined,
-        });
-        await probeDriver('dsh-desktop-connector');
-      } else if (target === 'codex') {
-        await api('/api/drivers/config', {
-          target,
-          command: document.getElementById('real-codex-cmd').value.trim() || 'auto',
-          cwd: acc?.workspaceDir || undefined,
-        });
-        await probeDriver('codex-real-app-server');
-      }
-    }
-    async function probeActiveHost() {
-      const acc = getSelectedAccount();
-      await probeDriver(acc?.driverId || 'dsh-desktop-connector');
-    }
-    async function probeDriver(driverId) {
-      const res = await api('/api/drivers/probe', { driverId });
-      const st = document.getElementById('ws-fetch-status');
-      if (st && res.result) {
-        st.style.color = res.result.online ? 'var(--ok)' : 'var(--warn)';
-        const label = driverId === 'codex-real-app-server' ? 'Codex Desktop' : 'DSH Desktop';
-        st.textContent = res.result.online ? `✅ ${label} 在线` : `⚠ ${res.result.reason}`;
-      }
-      await refreshState();
-    }
-    async function previewMigration(toDriverId) {
-      PENDING_MIGRATE_TO = toDriverId;
-      const res = await api('/api/account/migrate-preview', { accountId: getSelectedAccount().accountId, toDriverId });
-      if (!res.ok) return;
-      const d = res.diff;
-      const box = document.getElementById('migration-preview-box');
-      box.style.display = 'block';
-      box.innerHTML = `
-        <div><strong>切换到：${escapeHtml(d.toDriver.displayName)}</strong>（保留 ${d.preservedSessionsCount} 条群规则）</div>
-        <div class="row" style="margin-top:8px;">
-          <button class="btn primary sm" onclick="confirmMigration()">确认切换</button>
-          <button class="btn sm" onclick="document.getElementById('migration-preview-box').style.display='none'">取消</button>
-        </div>
-      `;
-    }
-    async function confirmMigration() {
-      if (!PENDING_MIGRATE_TO) return;
-      await api('/api/account/migrate-confirm', { accountId: getSelectedAccount().accountId, toDriverId: PENDING_MIGRATE_TO });
-      PENDING_MIGRATE_TO = null;
-      document.getElementById('migration-preview-box').style.display = 'none';
-      await refreshState();
-    }
-
-    async function connectOneBot() {
-      const acc = getSelectedAccount();
-      const res = await api('/api/account/connect-onebot', {
-        accountId: acc.accountId,
-        wsUrl: document.getElementById('ob-url').value.trim(),
-        accessToken: document.getElementById('ob-token').value.trim() || undefined,
-        expectedBotId: document.getElementById('ob-botid').value.trim(),
-        mediaDeliveryMode: document.getElementById('ob-media').value,
-        autoReconnect: document.getElementById('acc-autoreconnect').checked,
-      });
-      const box = document.getElementById('ob-result');
-      box.style.color = res.ok ? 'var(--ok)' : 'var(--danger)';
-      box.textContent = res.ok ? `✅ 已连接：${res.botNickname} · ${res.detail || ''}` : `❌ ${res.detail}`;
-      await refreshState();
-    }
-    async function connectOfficialQQ() {
-      const acc = getSelectedAccount();
-      const res = await api('/api/account/connect-official', {
-        accountId: acc.accountId,
-        appId: document.getElementById('oq-appid').value.trim(),
-        appSecret: document.getElementById('oq-secret').value.trim() || undefined,
-        sandboxMode: document.getElementById('oq-sandbox').checked,
-        autoReconnect: document.getElementById('acc-autoreconnect').checked,
-      });
-      const box = document.getElementById('oq-result');
-      box.style.color = res.ok ? 'var(--ok)' : 'var(--danger)';
-      box.textContent = res.ok ? `✅ 已连接：${res.botNickname}` : `❌ ${res.detail}`;
-      await refreshState();
-    }
-    async function reconnectSaved() {
-      const res = await api('/api/account/reconnect', { accountId: getSelectedAccount().accountId });
-      alert(res.ok ? `✅ 已重新连接：${res.botNickname || ''}` : `❌ ${res.detail}`);
-      await refreshState();
-    }
-    async function disconnectAdapter() { await api('/api/account/disconnect', { accountId: getSelectedAccount().accountId }); await refreshState(); }
-    async function syncAccountRoster() {
-      const res = await api('/api/account/sync-roster', { accountId: getSelectedAccount().accountId });
-      alert(res.ok ? `✅ ${res.detail}` : `❌ ${res.detail}`);
-      await refreshState();
-    }
-
-    async function bindOwnerDirect() {
-      const acc = getSelectedAccount();
-      const qq = document.getElementById('owner-qq-input').value.trim();
-      if (!acc || !qq) return;
-      const ownerDisplayName = document.getElementById('owner-name-input')?.value.trim();
-      await api('/api/account/owner-bind', { accountId: acc.accountId, scope: 'private', userId: qq, ownerDisplayName });
-      document.getElementById('owner-qq-input').value = '';
-      await refreshState();
-    }
-    async function saveOwnerDisplayName() {
-      const acc = getSelectedAccount(); if (!acc) return;
-      await api('/api/accounts/update', { accountId: acc.accountId, ownerDisplayName: document.getElementById('owner-name-input')?.value.trim() || '' });
-      await refreshState();
-    }
-    async function unbindOwner(accountId, scope) { await api('/api/account/owner-unbind', { accountId, scope }); await refreshState(); }
-    async function generateBindCode() { await api('/api/account/bind-code', { accountId: getSelectedAccount().accountId }); await refreshState(); }
-
-    // 会话批量 & 收藏 & 备注
-    function toggleBatchMode() {
-      BATCH_MODE = !BATCH_MODE;
-      if (!BATCH_MODE) BATCH_SELECTED.clear();
-      document.getElementById('batch-bar').style.display = BATCH_MODE ? 'flex' : 'none';
-      document.getElementById('btn-batch-mode').textContent = BATCH_MODE ? '退出批量' : '批量勾选';
-      renderSessionList();
-    }
-    function toggleBatchItem(sid) {
-      if (BATCH_SELECTED.has(sid)) BATCH_SELECTED.delete(sid);
-      else BATCH_SELECTED.add(sid);
-      renderSessionList();
-    }
-    function selectAllVisibleSessions() {
-      for (const s of getFilteredSessions()) BATCH_SELECTED.add(s.sessionId);
-      renderSessionList();
-    }
-    async function applyBatchAction(openVal) {
-      const ids = Array.from(BATCH_SELECTED);
-      if (!ids.length) { alert('请先勾选至少一个会话'); return; }
-      const tpl = document.getElementById('batch-tpl-select').value;
-      await api('/api/session/batch-update', {
-        sessionIds: ids,
-        ...(typeof openVal === 'boolean' ? { open: openVal } : {}),
-        ...(tpl ? { templateId: tpl } : {}),
-      });
-      await refreshState();
-    }
-    async function toggleSessionFavorite() {
-      const s = getSelectedSession(); if (!s) return;
-      await api('/api/session/update', { sessionId: s.sessionId, favorite: !s.favorite });
-      await refreshState();
-    }
-    async function saveSessionMeta() {
-      const s = getSelectedSession(); if (!s) return;
-      await api('/api/session/update', {
-        sessionId: s.sessionId,
-        remark: document.getElementById('sess-remark-in').value,
-        groupTag: document.getElementById('sess-grouptag-in').value,
-      });
-      await refreshState();
-    }
-
-    // 宿主会话拉取与绑定
-    async function loadRemoteHostSessions(accountId) {
-      const box = document.getElementById('remote-host-sessions-box');
-      box.textContent = '正在拉取桌面端会话...';
-      const curSess = getSelectedSession();
-      const res = await api('/api/drivers/sessions', { accountId, driverId: curSess?.driverId || undefined });
-      if (!res.ok) { box.style.color = 'var(--warn)'; box.textContent = `⚠ ${res.detail}`; return; }
-      CACHED_REMOTE_SESSIONS = res.items || [];
-      renderRemoteSessionDropdown(getSelectedSession().sessionId);
-    }
-    function renderRemoteSessionDropdown(sessionId) {
-      const box = document.getElementById('remote-host-sessions-box');
-      if (!box) return;
-      if (!CACHED_REMOTE_SESSIONS.length) {
-        box.innerHTML = '<span class="muted">宿主暂无已有会话，可直接点「✨ 在工作区新建」。</span>';
-        return;
-      }
-      box.style.color = 'var(--text)';
-      const acc = getSelectedAccount();
-      const sorted = [...CACHED_REMOTE_SESSIONS].sort((a, b) => {
-        const aMatch = acc && ((acc.workspaceId && a.workspaceId === acc.workspaceId) || (acc.workspaceName && a.workspaceTitle === acc.workspaceName)) ? 1 : 0;
-        const bMatch = acc && ((acc.workspaceId && b.workspaceId === acc.workspaceId) || (acc.workspaceName && b.workspaceTitle === acc.workspaceName)) ? 1 : 0;
-        if (aMatch !== bMatch) return bMatch - aMatch;
-        return (b.updatedAt || 0) - (a.updatedAt || 0);
-      });
-      box.innerHTML = `
-        <div class="row" style="margin-top:4px;">
-          <select id="picked-remote-sid" style="flex:1;">
-            ${sorted.map(it => {
-              const isCurWs = acc && ((acc.workspaceId && it.workspaceId === acc.workspaceId) || (acc.workspaceName && it.workspaceTitle === acc.workspaceName));
-              const prefix = isCurWs ? '⭐ ' : '';
-              const label = it.workspaceTitle ? `${prefix}📁 ${it.workspaceTitle} · ${it.title}` : it.title;
-              return `<option value="${escapeHtml(it.hostSessionId)}">${escapeHtml(label)}</option>`;
-            }).join('')}
-          </select>
-          <button class="btn primary sm" onclick="bindPickedRemoteSession('${sessionId}')">绑定所选会话</button>
-        </div>
-      `;
-    }
-    async function bindPickedRemoteSession(sessionId) {
-      const pickedId = document.getElementById('picked-remote-sid')?.value;
-      if (!pickedId) return;
-      const item = CACHED_REMOTE_SESSIONS.find(x => x.hostSessionId === pickedId);
-      const title = item ? (item.workspaceTitle ? `${item.workspaceTitle} · ${item.title}` : item.title) : pickedId;
-      const res = await api('/api/session/bind-host', { sessionId, hostSessionId: pickedId, hostSessionTitle: title, note: '从宿主会话列表选定' });
-      const fb = document.getElementById('bind-host-feedback');
-      if (fb) { fb.style.color = res.ok ? 'var(--ok)' : 'var(--danger)'; fb.textContent = res.ok ? `✅ 已绑定至「${title}」` : `❌ ${res.error}`; }
-      await refreshState();
-    }
-    async function bindHostSession(sessionId, createNew) {
-      const customId = createNew ? '' : (document.getElementById('bind-host-sid-input')?.value.trim() || '');
-      const res = await api('/api/session/bind-host', { sessionId, hostSessionId: customId || undefined });
-      const fb = document.getElementById('bind-host-feedback');
-      if (fb) { fb.style.color = res.ok ? 'var(--ok)' : 'var(--danger)'; fb.textContent = res.ok ? `✅ 已绑定：${res.binding.hostSessionTitle || res.binding.hostSessionId}` : `❌ ${res.error}`; }
-      await refreshState();
-    }
-    async function resetHostSession(sessionId) { await api('/api/session/reset-host', { sessionId }); await refreshState(); }
-    async function applySessionTemplate() { await api('/api/session/update', { sessionId: getSelectedSession().sessionId, templateId: document.getElementById('cfg-template-select').value || null }); await refreshState(); }
-    async function toggleSessionOpen() { const s = getSelectedSession(); await api('/api/session/update', { sessionId: s.sessionId, open: !s.open }); await refreshState(); }
-    async function clearAllOverrides() { await api('/api/session/update', { sessionId: getSelectedSession().sessionId, clearAllOverrides: true }); await refreshState(); }
-    async function setOverride(sessionId, key, value) { await api('/api/session/update', { sessionId, overrides: { [key]: value } }); await refreshState(); }
-    async function clearOverride(sessionId, key) { await api('/api/session/update', { sessionId, clearOverrideKeys: [key] }); await refreshState(); }
-    async function toggleTrigger(sessionId, field, checked) {
-      const next = { ...getSelectedSession().resolved.triggers.effectiveValue, [field]: checked };
-      await api('/api/session/update', { sessionId, overrides: { triggers: next } }); await refreshState();
-    }
-    async function saveWakeWords(sessionId) {
-      const list = document.getElementById('wake-words-in').value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
-      await api('/api/session/update', { sessionId, overrides: { wakeWordList: list } }); await refreshState();
-    }
-    async function saveNaturalTopics(sessionId) {
-      const list = document.getElementById('natural-topics-in').value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
-      await api('/api/session/update', { sessionId, overrides: { naturalTopics: list } }); await refreshState();
-    }
-    async function saveAccountDefaults() {
-      const acc = getSelectedAccount(); if (!acc) return;
-      const capabilities = {
-        approvedImageWorkflow: document.getElementById('def-image-workflow').value.trim() || null,
-        approvedVideoWorkflow: document.getElementById('def-video-workflow').value.trim() || null,
-      };
-      const changed = Object.keys(capabilities).some(k => capabilities[k] !== acc.capabilities[k]);
-      if (changed && !confirm('确认更改此账号获准的工作流？此账号所有会话将重新核验权限，旧的待发作品会停止投递。')) return;
-      await api('/api/accounts/update', {
-        accountId: acc.accountId,
-        ...(changed ? { capabilities } : {}),
-        groupDefaults: {
-          participationMode: document.getElementById('def-grp-mode').value,
-          reactionOnMention: document.getElementById('def-grp-react').value === 'true',
-          longText: document.getElementById('def-grp-long').value,
-          visionAutoUnderstand: document.getElementById('def-grp-vision').value === 'true',
-          rateLimitPerMinute: Number(document.getElementById('def-grp-rate').value || 0),
-        },
-        privateDefaults: {
-          reactionOnMention: document.getElementById('def-pri-react').value === 'true',
-          longText: document.getElementById('def-pri-long').value,
-          multiStepReply: document.getElementById('def-pri-multi').value === 'true',
-          visionAutoUnderstand: document.getElementById('def-pri-vision').value === 'true',
-          baseWaitSec: Number(document.getElementById('def-pri-wait').value || 3),
-        },
-      });
-      document.getElementById('acc-defaults-msg').textContent = '✅ 已保存账号默认设置';
-      await refreshState();
-    }
-    async function setMemberScope(sessionId, select) {
-      if (select.value === 'all' && !confirm('此群将允许所有未屏蔽的成员接话。确认扩大范围吗？')) {
-        select.value = 'selected';
-        return;
-      }
-      await api('/api/session/update', { sessionId, memberScope: select.value });
-      await refreshState();
-    }
-    async function addListMember(sessionId, listKey, inputId) {
-      const val = document.getElementById(inputId).value.trim(); if (!val) return;
-      await api('/api/session/update', { sessionId, [listKey]: [...(getSelectedSession()[listKey] || []), val],
-        ...(listKey === 'allowedMembers' ? { memberScope: 'selected' } : {}) }); await refreshState();
-    }
-    async function removeListMember(sessionId, listKey, val) {
-      await api('/api/session/update', { sessionId, [listKey]: (getSelectedSession()[listKey] || []).filter(x => x !== val),
-        ...(listKey === 'allowedMembers' ? { memberScope: getSelectedSession().memberScope } : {}) }); await refreshState();
-    }
-    let rehearsal = { sessionId: '', steps: [] };
-    function resetRehearsal() {
-      rehearsal = { sessionId: '', steps: [] };
-      document.getElementById('sim-result-grid').replaceChildren();
-    }
-    async function runRuleSimulation(sessionId, reset) {
-      const field = id => document.getElementById('sim-' + id);
-      if (reset || rehearsal.sessionId !== sessionId) rehearsal = { sessionId, steps: [] };
-      if (rehearsal.steps.length >= 40) return alert('已达 40 轮，请清空后再试。');
-      const item = {
-        senderRole: field('role').value, senderKey: field('sender').value,
-        text: field('text').value, mentionsBot: field('at').checked,
-        targetSessionId: field('at').checked ? sessionId : undefined, repliesToBot: false,
-        inFollowUpWindow: field('followup').checked, hasSameGroupQuote: field('quote').checked,
-        quoteStep: Number(field('ref').value) || undefined, elapsedSec: Number(field('elapsed').value),
-        onlyAtEvents: field('only-at').checked || undefined,
-      };
-      rehearsal.steps.push(item);
-      const res = await api('/api/session/simulate', { ...rehearsal, compareBots: field('multi').checked });
-      if (getSelectedSession()?.sessionId !== sessionId || rehearsal.sessionId !== sessionId) return;
-      if (!res.ok) { rehearsal.steps.pop(); return alert('请检查消息和当前会话后重试。'); }
-      const grid = field('result-grid');
-      grid.innerHTML = res.rounds.map(round => {
-        const from = rehearsal.steps[round.step - 1];
-        return '<strong style="grid-column:1/-1">第 ' + round.step + ' 轮 · ' + escapeHtml(from.senderKey) +
-          ' · ' + escapeHtml(from.text) + ' ' + escapeHtml(round.conflict) + '</strong>' +
-          round.results.map(r => '<div class="subpanel">' + escapeHtml(r.botName) + ' · ' + escapeHtml(r.bridgeDecision.tag) +
-            '<div class="muted">' + escapeHtml(r.bridgeDecision.reason) + '</div></div>' +
-            '<div class="subpanel">' + escapeHtml(r.hostPayloadPreview) + '</div>' +
-            '<div class="subpanel">' + escapeHtml(r.taskAndDeliveryPreview) + '<div class="muted">' +
-            escapeHtml(r.sessionId) + '</div></div>').join('');
-      }).join('');
-    }
-
-    let MCP_CONFIG_DATA = null;
-    let MCP_FORMAT = 'json';
-    const MCP_TOOL_CATALOG = [
-      { name: 'qq_list_open_sessions', desc: '查询当前已开放收发的 QQ 私聊与群聊会话列表及合法 sessionId。' },
-      { name: 'qq_send_text', desc: '向指定已开放 QQ 会话发送文字消息（适合后台创作子代理完工后主动回报）。' },
-      { name: 'qq_send_voice', desc: '将本机已生成的音频文件（如语音室生成的 WAV/MP3）作为 QQ 语音条发回原会话。' },
-      { name: 'qq_send_image', desc: '将本机图片（如艺术工坊成图）发回指定已开放的 QQ 会话。' },
-      { name: 'qq_send_video', desc: '将本机 MP4 视频作品单独发送至指定已开放的 QQ 会话。' },
-      { name: 'qq_send_poke', desc: '在指定 QQ 群或私聊里主动戳一戳对方。' },
-      { name: 'qq_react_emoji', desc: '给指定 QQ 会话中的某条消息贴 QQ 表情回应（set_msg_emoji_like）。' },
-      { name: 'qq_collect_sticker', desc: '自主收藏喜欢的 QQ 表情包（支持聊天收到的图、本机表情目录或自画图，自动按内容去重）。' },
-      { name: 'qq_discover_stickers', desc: '从机器人 QQ 收藏夹（fetch_custom_face）或本机表情包文件夹主动挑选新表情入库。' },
-      { name: 'qq_search_stickers', desc: '按名称、角色或情绪标签检索已收藏的自定义 QQ 表情包。' },
-      { name: 'qq_send_sticker', desc: '将已收藏的自定义表情包以 QQ 表情形态发到指定会话。' },
-      { name: 'qq_manage_sticker', desc: '纠偏重命名或删除本地表情包库中的自定义表情。' },
-    ];
-
-    function renderTagSettingRow({ sessionId, key, title, desc, field, placeholder }) {
-      const isOverridden = field?.source === 'session-override';
-      const srcBadge = isOverridden
-        ? `<span class="badge purple">本会话覆盖</span>`
-        : field?.source === 'template'
-          ? `<span class="badge accent">${escapeHtml(field.sourceLabel)}</span>`
-          : `<span class="badge">默认</span>`;
-      const resetBtn = isOverridden
-        ? `<button class="btn xs ghost" onclick="clearOverride('${sessionId}','${key}')">重置</button>`
-        : '';
-      const list = Array.isArray(field?.effectiveValue) ? field.effectiveValue : [];
-      const inputId = `tag-in-${key}`;
-      return `
-        <div class="setting-row vertical">
-          <div class="setting-head">
-            <div class="setting-info">
-              <div class="setting-label">${title} ${srcBadge}</div>
-              <div class="setting-desc">${desc}</div>
-            </div>
-            ${resetBtn}
-          </div>
-          <div class="tag-editor" onclick="document.getElementById('${inputId}')?.focus()">
-            ${list.map((w, idx) => `<span class="tag-chip">${escapeHtml(w)}<button type="button" onclick="event.stopPropagation();removeTagItem('${sessionId}','${key}',${idx})" title="删除">×</button></span>`).join('')}
-            <input type="text" id="${inputId}" class="tag-input-inline" placeholder="${escapeHtml(placeholder)}"
-              onkeydown="if(event.key==='Enter'||event.key===','||event.key==='，'){event.preventDefault();addTagItem('${sessionId}','${key}','${inputId}');}" />
-            <button type="button" class="btn xs primary" onclick="event.stopPropagation();addTagItem('${sessionId}','${key}','${inputId}')">+ 添加</button>
-          </div>
-        </div>
-      `;
-    }
-
-    async function addTagItem(sessionId, key, inputId) {
-      const el = document.getElementById(inputId);
-      if (!el) return;
-      const parts = el.value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
-      if (!parts.length) return;
-      const cur = getSelectedSession()?.resolved?.[key]?.effectiveValue || [];
-      const next = Array.from(new Set([...cur, ...parts]));
-      el.value = '';
-      await api('/api/session/update', { sessionId, overrides: { [key]: next } });
-      await refreshState();
-    }
-
-    async function removeTagItem(sessionId, key, idx) {
-      const cur = [...(getSelectedSession()?.resolved?.[key]?.effectiveValue || [])];
-      cur.splice(idx, 1);
-      await api('/api/session/update', { sessionId, overrides: { [key]: cur } });
-      await refreshState();
-    }
-
-    async function setSessionDriver(sessionId, driverId) {
-      await api('/api/session/update', { sessionId, driverId: driverId || null });
-      await refreshState();
-    }
-
-    async function loadMcpConfig() {
-      try {
-        MCP_CONFIG_DATA = await api('/api/mcp-config');
-        renderMcpPanel();
-      } catch { /* ignore */ }
-    }
-
-    function switchMcpFormat(fmt) {
-      MCP_FORMAT = fmt;
-      document.getElementById('mcp-fmt-json')?.classList.toggle('active', fmt === 'json');
-      document.getElementById('mcp-fmt-codex')?.classList.toggle('active', fmt === 'codex');
-      renderMcpPanel();
-    }
-
-    function renderMcpPanel() {
-      const pill = document.getElementById('mcp-service-pill');
-      const box = document.getElementById('mcp-code-display');
-      const hint = document.getElementById('mcp-entry-hint');
-      const grid = document.getElementById('mcp-tool-grid');
-      if (grid && !grid.children.length) {
-        grid.innerHTML = MCP_TOOL_CATALOG.map(t => `
-          <div class="mcp-tool-card">
-            <div class="mcp-tool-name notranslate" translate="no">${escapeHtml(t.name)}</div>
-            <div class="muted" style="font-size:12px;">${escapeHtml(t.desc)}</div>
-          </div>
-        `).join('');
-      }
-      if (!MCP_CONFIG_DATA?.ok) return;
-      if (pill) pill.textContent = `本机服务在线 · ${MCP_CONFIG_DATA.bridgeUrl}`;
-      if (box) box.textContent = MCP_FORMAT === 'codex' ? MCP_CONFIG_DATA.codexCli : MCP_CONFIG_DATA.genericJson;
-      if (hint) {
-        hint.innerHTML = `桥接入口：<code class="notranslate" translate="no">${escapeHtml(MCP_CONFIG_DATA.entryScript)}</code>（在 DeepSeek Harness 等宿主中添加此配置，已有其他服务时仅合并 <code class="notranslate" translate="no">dss_qq_bridge</code>；请保持本机 QQ 桥服务运行）。`;
-      }
-    }
-
-    async function copyMcpConfig() {
-      const txt = MCP_FORMAT === 'codex' ? MCP_CONFIG_DATA?.codexCli : MCP_CONFIG_DATA?.genericJson;
-      if (!txt) return;
-      await navigator.clipboard?.writeText(txt);
-      const btn = document.getElementById('btn-copy-mcp');
-      if (btn) {
-        const old = btn.textContent;
-        btn.textContent = '✅ 已复制配置';
-        setTimeout(() => { btn.textContent = old; }, 1800);
-      }
-    }
-    async function saveAsrConfig() {
-      await api('/api/asr-fallback/config', {
-        enabled: document.getElementById('asr-enabled').checked,
-        endpointUrl: document.getElementById('asr-url').value.trim(),
-        model: document.getElementById('asr-model').value.trim(),
-        apiKey: document.getElementById('asr-key').value.trim() || undefined,
-      });
-      document.getElementById('asr-save-msg').textContent = '✅ 已保存';
-      await refreshState();
-    }
-    function fileToBase64(file) {
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(reader.error || new Error('读取文件失败'));
-        reader.readAsDataURL(file);
-      });
-    }
-    async function handleLocalStickerUpload(fileList, isDirMode) {
-      const msg = document.getElementById('stk-import-msg');
-      const files = Array.from(fileList || []).filter(f => /\.(png|jpe?g|gif|webp)$/i.test(f.name));
-      if (!files.length) {
-        if (msg) { msg.style.display = 'block'; msg.style.color = 'var(--warn)'; msg.textContent = '⚠ 未选中受支持的图片文件（支持 PNG / JPG / GIF / WebP）'; }
-        return;
-      }
-      if (msg) { msg.style.display = 'block'; msg.style.color = 'var(--muted)'; msg.textContent = `正在导入 0 / ${files.length} 张图片...`; }
-
-      let totalAdded = 0;
-      let totalDup = 0;
-      let totalInvalid = 0;
-      const chunkSize = 8;
-      for (let i = 0; i < files.length; i += chunkSize) {
-        const slice = files.slice(i, i + chunkSize);
-        const payload = [];
-        for (const f of slice) {
-          try {
-            const rel = (f.webkitRelativePath || '').split('/');
-            const subfolder = isDirMode && rel.length >= 3 ? rel[rel.length - 2] : '';
-            const dataBase64 = await fileToBase64(f);
-            payload.push({ filename: f.name, dataBase64, subfolder });
-          } catch {
-            totalInvalid++;
-          }
-        }
-        const res = await api('/api/stickers/import-files', { files: payload });
-        totalAdded += res.added || 0;
-        totalDup += res.skippedDup || 0;
-        totalInvalid += res.skippedInvalid || 0;
-        if (msg) msg.textContent = `正在导入 ${Math.min(i + chunkSize, files.length)} / ${files.length} 张图片...`;
-      }
-      document.getElementById('stk-files-picker').value = '';
-      document.getElementById('stk-dir-picker').value = '';
-      if (msg) {
-        msg.style.color = totalAdded > 0 ? 'var(--ok)' : 'var(--muted)';
-        msg.textContent = `✅ 批量导入完成：新增 ${totalAdded} 张${totalDup ? `，去重跳过 ${totalDup} 张` : ''}${totalInvalid ? `，忽略无效/超限 ${totalInvalid} 个` : ''}`;
-      }
-      await refreshState();
-    }
-    async function importStickerFolder() {
-      const folderPath = document.getElementById('stk-folder-path').value.trim();
-      const defaultEmotion = document.getElementById('stk-default-emotion').value.trim();
-      const recursive = document.getElementById('stk-recursive').checked;
-      const msg = document.getElementById('stk-folder-msg');
-      if (!folderPath) {
-        msg.style.color = 'var(--warn)'; msg.textContent = '⚠ 请先输入本机文件夹绝对路径，或直接点右上角「📂 选文件夹导入」';
-        return;
-      }
-      msg.style.color = 'var(--muted)'; msg.textContent = '正在扫描导入...';
-      const res = await api('/api/stickers/import-folder', {
-        folderPath,
-        defaultEmotion: defaultEmotion || undefined,
-        recursive,
-        saveAsLocalFolder: true,
-      });
-      msg.style.color = res.ok ? 'var(--ok)' : 'var(--danger)';
-      msg.textContent = `${res.ok ? '✅' : '❌'} ${res.detail}`;
-      await refreshState();
-    }
-    function applyAsrPreset(kind) {
-      const urlEl = document.getElementById('asr-url');
-      const modEl = document.getElementById('asr-model');
-      const enEl = document.getElementById('asr-enabled');
-      if (kind === 'siliconflow') {
-        urlEl.value = 'https://api.siliconflow.cn/v1/audio/transcriptions';
-        modEl.value = 'FunAudioLLM/SenseVoiceSmall';
-      } else if (kind === 'openai') {
-        urlEl.value = 'https://api.openai.com/v1/audio/transcriptions';
-        modEl.value = 'whisper-1';
-      } else if (kind === 'local') {
-        urlEl.value = 'http://127.0.0.1:8000/v1/audio/transcriptions';
-        modEl.value = 'whisper-1';
-      }
-      if (enEl) enEl.checked = true;
-      const msg = document.getElementById('asr-save-msg');
-      if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = '已填好预设，填上 API Key 后点「保存 ASR 配置」即可'; }
-    }
-    async function addStickerPrompt() {
-      const name = prompt('表情名称：'); if (!name) return;
-      const emotion = prompt('情绪标签（如 开心 / 委屈）：', '开心') || '日常';
-      await api('/api/stickers/add', { name, character: '自定义', emotion, tags: [name, emotion], emojiPreview: '🖼️' });
-      await refreshState();
-    }
-    async function renameSticker(id, oldName) {
-      const next = prompt('修改名称：', oldName); if (!next || next === oldName) return;
-      await api('/api/stickers/update', { id, name: next }); await refreshState();
-    }
-    async function deleteSticker(id) { await api('/api/stickers/delete', { id }); await refreshState(); }
-    async function askDiagnosis() {
-      const res = await api('/api/diagnostics/ask', { question: document.getElementById('diag-q').value });
-      document.getElementById('diag-answer').textContent = res.answer;
-    }
-
-    initTheme();
-    refreshState();
-    loadMcpConfig();
-    connectWS();
-  </script>
+  <script src="/bridge.js"></script>
 </body>
 </html>
