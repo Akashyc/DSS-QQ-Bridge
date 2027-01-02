@@ -861,7 +861,7 @@ test('流式多步骤过渡句实时推送（SSE /turn-stream）+ 同群并发�
         'Cache-Control': 'no-cache',
       });
 
-      const speakerLine = (body.text || '').split('\n').find((l) => l.startsWith('[QQ群 ')) || '';
+      const speakerLine = (body.text || '').split('\n').find((l) => l.includes('画一张全身图')) || '';
       if (speakerLine.includes('画一张全身图')) {
         res.write(`data: ${JSON.stringify({ type: 'step', seq: 11, text: '阿尼姆斯，我先看看那套衣服。' })}\n\n`);
         await new Promise((r) => setTimeout(r, 80));
@@ -1881,14 +1881,19 @@ test('单会话表情类型权限（官方/自定义/关闭）与发送频率、
       res.end(JSON.stringify({ ok: true, hostSessionId: 'dsh_emoji_sess', title: '表情策略测试' }));
       return;
     }
-    if (req.method === 'POST' && url.includes('/turn-stream')) {
+    if (req.method === 'POST' && (url.includes('/turn-stream') || url.includes('/turn'))) {
       const chunks: Buffer[] = [];
       for await (const c of req) chunks.push(c as Buffer);
-      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { text?: string };
-      receivedPrompts.push(body.text || '');
-      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
-      res.write(`data: ${JSON.stringify({ type: 'done', replyText: '哈哈收到啦 [表情:狗头]' })}\n\n`);
-      res.end();
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { text?: string; contextBlocks?: string[] };
+      receivedPrompts.push([...(body.contextBlocks || []), body.text || ''].join('\n'));
+      if (url.includes('/turn-stream')) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+        res.write(`data: ${JSON.stringify({ type: 'done', replyText: '哈哈收到啦 [表情:狗头]' })}\n\n`);
+        res.end();
+      } else {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, replyText: '哈哈收到啦 [表情:狗头]' }));
+      }
       return;
     }
     res.writeHead(404);
@@ -2056,24 +2061,26 @@ test('NapCat voice_msg_to_text 语音转写 + 同群近期上下文透传 + 自�
       res.end(JSON.stringify({ ok: true, hostSessionId: 'dsh_nat_sess', title: '自然参与测试' }));
       return;
     }
-    if (req.method === 'POST' && url.includes('/turn-stream')) {
+    if (req.method === 'POST' && (url.includes('/turn-stream') || url.includes('/turn'))) {
       hostTurnNo++;
       const chunks: Buffer[] = [];
       for await (const c of req) chunks.push(c as Buffer);
-      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { text?: string };
-      receivedPrompts.push(body.text || '');
-      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
-      if (hostTurnNo === 1) {
-        // 第 1 次自然参与：Agent 主动决定保持安静
-        res.write(`data: ${JSON.stringify({ type: 'done', replyText: '[保持安静]' })}\n\n`);
-      } else if (hostTurnNo === 2) {
-        // 第 2 次自然参与：群友果子发消息，Agent 自然搭话
-        res.write(`data: ${JSON.stringify({ type: 'done', replyText: '哈哈尾巴扫到键也太可爱了吧' })}\n\n`);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { text?: string; contextBlocks?: string[] };
+      receivedPrompts.push([...(body.contextBlocks || []), body.text || ''].join('\n'));
+      const reply =
+        hostTurnNo === 1
+          ? '[保持安静]'
+          : hostTurnNo === 2
+            ? '哈哈尾巴扫到键也太可爱了吧'
+            : '听到啦，饼干说尾巴扫到发送键了！';
+      if (url.includes('/turn-stream')) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+        res.write(`data: ${JSON.stringify({ type: 'done', replyText: reply })}\n\n`);
+        res.end();
       } else {
-        // 第 3 次本人提问：能看到刚才饼干语音转写
-        res.write(`data: ${JSON.stringify({ type: 'done', replyText: '听到啦，饼干说尾巴扫到发送键了！' })}\n\n`);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, replyText: reply }));
       }
-      res.end();
       return;
     }
     res.writeHead(404);
@@ -2227,15 +2234,21 @@ test('自然参与 6 项拟人增强：互@避让、静音防抖合并小波、�
       res.end(JSON.stringify({ ok: true, hostSessionId: 'dsh_nat6_sess', title: '拟人自然参与' }));
       return;
     }
-    if (req.method === 'POST' && url.includes('/turn-stream')) {
+    if (req.method === 'POST' && (url.includes('/turn-stream') || url.includes('/turn'))) {
       hostCalls++;
       const chunks: Buffer[] = [];
       for await (const c of req) chunks.push(c as Buffer);
-      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { text?: string };
-      receivedPrompts.push(body.text || '');
-      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
-      res.write(`data: ${JSON.stringify({ type: 'done', replyText: '哈哈我也觉得挺好玩的。\n晚上一起看看嘛。' })}\n\n`);
-      res.end();
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { text?: string; contextBlocks?: string[] };
+      receivedPrompts.push([...(body.contextBlocks || []), body.text || ''].join('\n'));
+      const reply = '哈哈我也觉得挺好玩的。\n晚上一起看看嘛。';
+      if (url.includes('/turn-stream')) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+        res.write(`data: ${JSON.stringify({ type: 'done', replyText: reply })}\n\n`);
+        res.end();
+      } else {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, replyText: reply }));
+      }
       return;
     }
     res.writeHead(404);
@@ -2514,14 +2527,19 @@ async function creativeFixture(t: import('node:test').TestContext) {
       return res.end(JSON.stringify({ ok: true, cancelled: true }));
     }
     if (req.url === '/sessions') return res.end(JSON.stringify({ ok: true, hostSessionId: 'local-' + ++sequence }));
-    if (req.url?.endsWith('/turn-stream')) {
+    if (req.url?.endsWith('/turn-stream') || req.url?.endsWith('/turn')) {
       const chunks: Buffer[] = [];
       for await (const c of req) chunks.push(c);
-      const prompt = JSON.parse(Buffer.concat(chunks).toString('utf8')).text;
+      const parsedBody = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { text?: string; contextBlocks?: string[] };
+      const prompt = [...(parsedBody.contextBlocks || []), parsedBody.text || ''].join('\n');
       prompts.push(prompt);
       await controls.onTurn(prompt);
-      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      return res.end('data: ' + JSON.stringify({ type: 'done', replyText: controls.text }) + '\n\n');
+      if (req.url.endsWith('/turn-stream')) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        return res.end('data: ' + JSON.stringify({ type: 'done', replyText: controls.text }) + '\n\n');
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ ok: true, replyText: controls.text }));
     }
     res.end(JSON.stringify({ ok: true, sessionControllerReady: true, supportsTurnStream: true }));
   });
@@ -2916,4 +2934,175 @@ test('表情工具只认可当前回合发现的素材，跨会话不可复用�
   assert.ok(rejected && !cross && !privatePath && stickerId && ref.startsWith('sticker_'));
   assert.equal((await engine.collectToolSticker({ sessionId: sid, deliveryId: lookup, name: '过期', imageUrlOrPath: ref })).ok, false);
   assert.equal(engine.searchToolStickers('本群').length, 0);
+});
+
+test('方案1A：主会话普通回复禁止调用 qq_send_text，仅后台创作 taskId 可放行', async t => {
+  const { engine, a, sid, controls, gateway, request } = await creativeFixture(t);
+  let mainBlocked: { ok: boolean; status: string; detail: string } | undefined;
+  controls.onTurn = async prompt => {
+    const deliveryId = prompt.match(/deliveryId=(turn_[a-z0-9-]+)/)?.[1] || '';
+    mainBlocked = await engine.sendToolTextToSession(sid, '主会话偷发文字', deliveryId);
+  };
+  await engine.ingestMessage(message(a, 'normal-chat', '今天天气真好'));
+  if (!mainBlocked) assert.fail('expected mainBlocked');
+  assert.equal(mainBlocked.ok, false);
+  assert.equal(mainBlocked.status, 'blocked');
+  assert.match(mainBlocked.detail, /禁止调用 qq_send_text/);
+
+  const task = await request('bg-fail');
+  const beforeSent = gateway.sent.length;
+  const subRes = await engine.sendToolTextToSession(sid, '后台生图失败通知', task.taskId);
+  assert.equal(subRes.ok, true);
+  assert.equal(gateway.sent.length, beforeSent + 1);
+});
+
+test('DshConnectorDriver 将桥提示与近期群聊拆进 contextBlocks，主消息保持清爽通知格式', async t => {
+  const http = await import('node:http');
+  const { DshConnectorDriver } = await import('../src/drivers/dsh-connector-driver.js');
+  const captured: Array<{ url: string; body: { text?: string; contextBlocks?: string[] } }> = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+    captured.push({ url: req.url || '', body });
+    if (req.url === '/sessions' && req.method === 'POST') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, hostSessionId: 'dsh_sess_1' }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, replyText: '收到啦' }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const port = (server.address() as { port: number }).port;
+  const driver = new DshConnectorDriver({ endpointUrl: `http://127.0.0.1:${port}` });
+  const res = await driver.runTurn({
+    sessionKey: 'group:10001',
+    deliveryId: 'turn_test_1',
+    channelType: 'group',
+    channelId: '10001',
+    channelName: '测试群',
+    speakerId: '20002',
+    speakerDisplayName: '群友A',
+    isOwner: false,
+    messages: [{ messageId: 'e1', text: '大家好呀', timestamp: Date.now() }],
+    recentContext: [{ senderName: '群友B', text: '前面在聊显卡', timestamp: Date.now() - 1000 }],
+    emojiPolicy: { style: 'both', frequency: 'frequent', stickerCooldownSec: 12 },
+    allowedCapabilities: { voice: true, imagePicker: true, webSearch: false, imageGen: false, videoGen: false },
+    allowIntermediateSteps: false,
+  });
+  assert.equal(res.status, 'completed');
+  assert.equal(res.replyText, '收到啦');
+  const turnCall = captured.find(c => c.url.endsWith('/turn'));
+  assert.ok(turnCall);
+  assert.ok(Array.isArray(turnCall!.body.contextBlocks));
+  assert.ok(turnCall!.body.contextBlocks!.some(b => b.includes('[QQ桥提示]')));
+  assert.ok(turnCall!.body.contextBlocks!.some(b => b.includes('[本群近期公开对话')));
+  assert.match(turnCall!.body.text || '', /^【QQ群 · 测试群】/);
+  assert.equal((turnCall!.body.text || '').includes('[QQ桥提示]'), false);
+  assert.equal((turnCall!.body.text || '').includes('[本群近期公开对话'), false);
+});
+
+test('DshConnectorDriver 创建隔离会话时传递 workspaceId、cwd 与可读标题', async t => {
+  const http = await import('node:http');
+  const { DshConnectorDriver } = await import('../src/drivers/dsh-connector-driver.js');
+  const sessionCreates: Array<{ title?: string; cwd?: string; workspaceId?: string }> = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+    if (req.url === '/sessions' && req.method === 'POST') {
+      sessionCreates.push(body);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, hostSessionId: `dsh_ws_${sessionCreates.length}` }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const port = (server.address() as { port: number }).port;
+  const driver = new DshConnectorDriver({ endpointUrl: `http://127.0.0.1:${port}` });
+  const ensured = await driver.ensureSession('bot_1:private:100', null, 'C:\\Workspace\\QQ', 'ws_qq_1', 'QQ · 好友A');
+  assert.equal(ensured.hostSessionId, 'dsh_ws_1');
+  assert.deepEqual(sessionCreates[0], {
+    title: 'QQ · 好友A',
+    workspaceId: 'ws_qq_1',
+    cwd: 'C:\\Workspace\\QQ',
+  });
+});
+
+test('searchToolStickers 支持中文情绪同义词与兜底抽样，且同轮过渡句与终稿规范化去重不发两次', async t => {
+  const { engine, a, sid, controls, gateway, image, fs, cleanup } = await creativeFixture(t);
+  const imported = engine.importStickersFromBuffers({
+    files: [{ filename: '10N01_猫猫搓手.png', dataBase64: fs.readFileSync(image).toString('base64') }],
+  });
+  assert.equal(imported.added, 1);
+  const stickerId = engine.searchStickers('10N01_猫猫搓手')[0]?.id;
+  const stickerDir = join(dirname(image), 'stickers');
+  cleanup.push(() => {
+    if (stickerId) engine.deleteSticker(stickerId);
+    if (fs.existsSync(stickerDir)) fs.rmSync(stickerDir, { recursive: true, force: true });
+  });
+
+  // 同义词与兜底命中（不再因字面不完全匹配返回空）
+  const byGreeting = engine.searchToolStickers('打招呼', '活泼');
+  assert.ok(byGreeting.length >= 1);
+  assert.equal(byGreeting[0].name, '10N01_猫猫搓手');
+  const byFallback = engine.searchToolStickers('完全不存在的词', '未知情绪');
+  assert.ok(byFallback.length >= 1);
+
+  // 同轮过渡句与终稿仅差末尾句号时，去重只发一次
+  const http = await import('node:http');
+  const dshDupServer = http.createServer(async (req, res) => {
+    const url = req.url || '';
+    if (req.method === 'POST' && url === '/sessions') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, hostSessionId: 'dsh_dup_sess' }));
+      return;
+    }
+    if (req.method === 'POST' && url.includes('/turn-stream')) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      res.write(`data: ${JSON.stringify({ type: 'step', seq: 1, text: '这条我不敢乱答。等有准信再说，别拿传言糊你。' })}\n\n`);
+      res.write(`data: ${JSON.stringify({ type: 'done', replyText: '这条我不敢乱答。等有准信再说，别拿传言糊你' })}\n\n`);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, sessionControllerReady: true, supportsTurnStream: true }));
+  });
+  await new Promise<void>(resolve => dshDupServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => { dshDupServer.closeAllConnections(); dshDupServer.close(); });
+  const dupPort = (dshDupServer.address() as { port: number }).port;
+  engine.updateRealDriverConfig('dshConnector', { endpointUrl: `http://127.0.0.1:${dupPort}` });
+  engine.resetHostSession(sid);
+  const beforeCount = gateway.sent.length;
+  controls.onTurn = () => {};
+  await engine.ingestMessage(message(a, 'dup-msg-1', '是真的吗'));
+  assert.equal(gateway.sent.length, beforeCount + 1);
+});
+
+test('deleteSessions 清理本地会话规则与宿主绑定，不误删同账号下其他会话', async t => {
+  const { engine, a, sid } = await creativeFixture(t);
+  const keep = engine.createManualSession({
+    accountId: a,
+    channelType: 'private',
+    channelId: '998877',
+    name: '保留私聊',
+  })!;
+  const drop = engine.createManualSession({
+    accountId: a,
+    channelType: 'group',
+    channelId: '556677',
+    name: '待删群聊',
+  })!;
+  const res = engine.deleteSessions([drop.sessionId]);
+  assert.equal(res.deletedCount, 1);
+  assert.deepEqual(res.deletedIds, [drop.sessionId]);
+  const snap = engine.getSnapshot();
+  assert.equal(snap.sessions.some(s => s.sessionId === drop.sessionId), false);
+  assert.equal(snap.sessions.some(s => s.sessionId === keep.sessionId), true);
+  assert.equal(snap.sessions.some(s => s.sessionId === sid), true);
 });

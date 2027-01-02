@@ -49,7 +49,7 @@ const TOOLS = [
   },
   {
     name: 'qq_send_text',
-    description: '向原会话提交文字回复。后台创作只可在确定失败时用任务编号通知一次，不能在交付作品后追加。',
+    description: '仅限后台创作子代理在任务确定失败时携带 taskId 调用一次；主会话普通聊天禁止调用本工具，直接写在回复正文即可自动同步到 QQ。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -141,7 +141,7 @@ const TOOLS = [
   },
   {
     name: 'qq_search_stickers',
-    description: '按关键词或情绪检索已收藏的自定义 QQ 表情包，返回表情 ID、名称、情绪和标签。',
+    description: '按关键词或情绪检索已收藏的自定义 QQ 表情包，返回表情 ID、名称、情绪和标签（留空参数可直接浏览当前可用表情）。',
     inputSchema: {
       type: 'object',
       properties: {

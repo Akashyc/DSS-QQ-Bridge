@@ -167,6 +167,10 @@ export class DSSQQBridgeEngine {
   private readonly recentMediaSent = new Map<string, number>();
   /** 单会话最近一次成功发送 QQ 语音条的时间戳，用于避免发了语音又重复发同一句文字 */
   private readonly lastVoiceSentAt = new Map<string, number>();
+  /** 单会话本轮通过工具发出的文字记录，用于兜底防重 */
+  private readonly lastToolTextSent = new Map<string, { at: number; texts: string[] }>();
+  /** 短期出站纯文本防重缓存（同会话 + 同回复目标 + 规范化正文 10 秒内不重复发两遍） */
+  private readonly recentOutboundTexts = new Map<string, number>();
   /** 单会话上次发送自定义表情时间戳，用于 stickerCooldownSec 防刷屏冷却 */
   private readonly lastStickerSentAt = new Map<string, number>();
   private readonly stickersDir: string;
@@ -975,7 +979,11 @@ export class DSSQQBridgeEngine {
     if (!finalId) {
       if (drv.createHostSession) {
         try {
-          const created = await drv.createHostSession(`QQ · ${sess.name}`, acc.workspaceDir || undefined);
+          const created = await drv.createHostSession(
+            `QQ · ${sess.name}`,
+            acc.workspaceDir || undefined,
+            acc.workspaceId || undefined,
+          );
           finalId = created.hostSessionId;
           finalTitle = created.title || `QQ · ${sess.name}`;
           finalNote = `已在工作区「${acc.workspaceName || acc.workspaceDir}」创建隔离会话`;
@@ -1126,6 +1134,35 @@ export class DSSQQBridgeEngine {
     this.persistState();
     this.emit('state', this.getSnapshot());
     return count;
+  }
+
+  /** 批量删除本地桥会话规则与宿主绑定（不删除宿主里的历史对话记录） */
+  deleteSessions(sessionIds: string[]): { deletedCount: number; deletedIds: string[] } {
+    const deletedIds: string[] = [];
+    for (const rawId of sessionIds) {
+      const sess = this.findSession(rawId);
+      const sid = sess?.sessionId ?? rawId;
+      if (!this.sessions.has(sid)) continue;
+      this.invalidateSession(sid, '删除会话');
+      this.clearHostBinding(sid);
+      const pendingWave = this.naturalDebounceWaves.get(sid);
+      if (pendingWave) {
+        clearTimeout(pendingWave.timer);
+        this.naturalDebounceWaves.delete(sid);
+      }
+      this.recentGroupContext.delete(sid);
+      this.followUps.delete(sid);
+      this.naturalEngagement.delete(sid);
+      this.lastVoiceSentAt.delete(sid);
+      this.lastToolTextSent.delete(sid);
+      this.sessions.delete(sid);
+      deletedIds.push(sid);
+    }
+    if (deletedIds.length > 0) {
+      this.persistState();
+      this.emit('state', this.getSnapshot());
+    }
+    return { deletedCount: deletedIds.length, deletedIds };
   }
 
   simulateConversation(sessionId: string, steps: RuleSimulationInput[], compareBots = false): RuleSimulationRound[] {
@@ -1892,9 +1929,83 @@ export class DSSQQBridgeEngine {
 
   searchToolStickers(query?: string, emotion?: string, sessionId?: string, deliveryId?: string) {
     const ctx = sessionId && deliveryId ? this.getDeliveryContext(sessionId, deliveryId) : undefined;
-    return this.searchStickers(query, emotion)
-      .filter(s => !s.sourceSessionId || (!!ctx && this.findSession(s.sourceSessionId)?.sessionId === ctx.sessionId))
-      .map(({ id, name, tags, emotion, character }) => ({ id, name, tags, emotion, character }));
+    const available = this.stickers.filter(
+      (s) => !s.sourceSessionId || (!!ctx && this.findSession(s.sourceSessionId)?.sessionId === ctx.sessionId),
+    );
+    if (available.length === 0) return [];
+
+    const mapItem = ({ id, name, tags, emotion: emo, character }: StickerItem) => ({
+      id,
+      name,
+      tags,
+      emotion: emo,
+      character,
+    });
+
+    const q = (query || '').trim().toLowerCase();
+    const e = (emotion || '').trim().toLowerCase();
+
+    // 1) 精确子串匹配
+    const exact = available.filter((s) => {
+      if (e && !s.emotion.toLowerCase().includes(e) && !s.tags.some((t) => t.toLowerCase().includes(e))) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        s.id.toLowerCase() === q ||
+        s.name.toLowerCase().includes(q) ||
+        s.character.toLowerCase().includes(q) ||
+        s.emotion.toLowerCase().includes(q) ||
+        s.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+    if (exact.length > 0) return exact.slice(0, 24).map(mapItem);
+
+    // 2) 中文情绪/意图同义词模糊匹配（防止“打招呼/问候/活泼”搜不到“可爱/贴贴/开心/日常”）
+    const combinedQuery = `${q} ${e}`.trim();
+    const synonymGroups: Array<[RegExp, string[]]> = [
+      [/打招呼|问候|你好|早安|晚安|嗨|hi|hello|活泼|元气|卖萌|可爱|贴贴|撒娇|抱|亲/, ['可爱/贴贴', '开心/庆祝', '日常']],
+      [/笑|哈哈|开心|高兴|乐|赞|棒|庆祝|干杯|耶/, ['开心/庆祝', '可爱/贴贴', '日常']],
+      [/搞怪|抽象|整活|沙雕|离谱|乐子|滑稽|鬼畜/, ['搞怪/抽象', '开心/庆祝']],
+      [/吃瓜|围观|喝|吃|摸鱼|躺|睡|困|醒/, ['吃瓜/喝', '吃瓜/吃喝', '日常']],
+      [/生气|怒|打|拳|盯|凶|硬核|刀|炸/, ['生气/硬核']],
+      [/委屈|伤心|难过|哭|泪|呜|抱屈|喷嚏/, ['委屈/伤心']],
+      [/无语|头疼|晕|汗|麻|沉默|裂开|砸/, ['无语/头疼']],
+      [/疑惑|问号|啥|什么|迷惑|思考|调查|呆|懵/, ['疑惑/问号', '困惑']],
+    ];
+    const targetEmotions = new Set<string>();
+    for (const [re, emos] of synonymGroups) {
+      if (re.test(combinedQuery)) {
+        for (const em of emos) targetEmotions.add(em);
+      }
+    }
+    if (targetEmotions.size > 0) {
+      const fuzzy = available.filter(
+        (s) => targetEmotions.has(s.emotion) || s.tags.some((t) => targetEmotions.has(t)),
+      );
+      if (fuzzy.length > 0) return fuzzy.slice(0, 24).map(mapItem);
+    }
+
+    // 3) 兜底：只要库里有可用表情，按不同情绪分组抽样返回最多 12 张，绝不误报空列表
+    const picked: StickerItem[] = [];
+    const seenIds = new Set<string>();
+    const byEmotion = new Map<string, StickerItem[]>();
+    for (const s of available) {
+      const list = byEmotion.get(s.emotion) ?? [];
+      list.push(s);
+      byEmotion.set(s.emotion, list);
+    }
+    for (const list of byEmotion.values()) {
+      for (const item of list.slice(0, 3)) {
+        if (!seenIds.has(item.id)) {
+          seenIds.add(item.id);
+          picked.push(item);
+        }
+        if (picked.length >= 12) break;
+      }
+      if (picked.length >= 12) break;
+    }
+    return picked.map(mapItem);
   }
 
   /** 按关键词或情绪检索已收藏的自定义 QQ 表情包 */
@@ -2383,6 +2494,45 @@ export class DSSQQBridgeEngine {
     this.persistState();
     this.emit('state', this.getSnapshot());
     return { ok: true };
+  }
+
+  /** 只读拉取指定账号在 QQ 端的真实好友与群列表，不自动写入本地会话 */
+  async fetchRemoteContacts(accountId: string): Promise<{
+    ok: boolean;
+    friends: Array<{ channelId: string; name: string; alreadyAdded: boolean }>;
+    groups: Array<{ channelId: string; name: string; alreadyAdded: boolean }>;
+    detail: string;
+  }> {
+    const acc = this.accounts.get(accountId);
+    const adapter = this.liveAdapters.get(accountId);
+    if (!acc || !adapter || !adapter.fetchRoster) {
+      return {
+        ok: false,
+        friends: [],
+        groups: [],
+        detail: '当前账号未连接支持通讯录拉取的接入端（如 OneBot v11）',
+      };
+    }
+    const roster = await adapter.fetchRoster();
+    if (!roster.ok) {
+      return { ok: false, friends: [], groups: [], detail: roster.detail || '拉取远端好友与群失败' };
+    }
+    const friends = roster.friends.map((f) => ({
+      channelId: f.channelId,
+      name: f.name,
+      alreadyAdded: this.sessions.has(channelKey(acc.accountId, 'private', f.channelId)),
+    }));
+    const groups = roster.groups.map((g) => ({
+      channelId: g.channelId,
+      name: g.name,
+      alreadyAdded: this.sessions.has(channelKey(acc.accountId, 'group', g.channelId)),
+    }));
+    return {
+      ok: true,
+      friends,
+      groups,
+      detail: `已拉取 ${groups.length} 个群聊、${friends.length} 位好友`,
+    };
   }
 
   async syncAccountRoster(accountId: string): Promise<{ ok: boolean; added: number; updated: number; detail: string }> {
@@ -3310,7 +3460,13 @@ export class DSSQQBridgeEngine {
       driver.setBoundSessionId(sessionKey, existingBinding.hostSessionId);
     }
     const revision = this.sessionRevision.get(sessionKey) ?? 0;
-    const { hostSessionId } = await driver.ensureSession(sessionKey, acc.soulId, acc.workspaceDir || undefined);
+    const { hostSessionId } = await driver.ensureSession(
+      sessionKey,
+      acc.soulId,
+      acc.workspaceDir || undefined,
+      acc.workspaceId || undefined,
+      `QQ · ${sess.name}`,
+    );
     if (task && task.deliveryStatus !== 'pending') return;
     if (this.isHostBoundElsewhere(sessionKey, driver.id, hostSessionId)) {
       driver.setBoundSessionId?.(sessionKey, null);
@@ -3402,6 +3558,8 @@ export class DSSQQBridgeEngine {
     let streamedStepCount = 0;
     let outboundFailed = false;
     let intermediateChain = Promise.resolve();
+    const sentTurnTexts = new Set<string>();
+    const normTurnText = (txt: string) => txt.trim().replace(/(?<![.。…])。$/, '').trim();
     const turnExtractedMedia: Array<{ kind: 'voice' | 'image'; localPath: string }> = [];
 
     // 整理本群近期公开上下文（排除本轮正在处理的这几条，且严格过滤 Agent/机器人自己说过的话，最多保留最近 8 条）
@@ -3495,7 +3653,7 @@ export class DSSQQBridgeEngine {
         stickerCooldownSec: resolved.stickerCooldownSec.effectiveValue,
       },
       soulId: acc.soulId ?? undefined,
-      allowIntermediateSteps: resolved.multiStepReply.effectiveValue,
+      allowIntermediateSteps: resolved.multiStepReply.effectiveValue && !isNaturalChimeIn,
       onIntermediateStep: (transitionText) => {
         if (!this.deliveryAllowed(ctx)) return;
         if (!transitionText.trim()) return;
@@ -3515,6 +3673,9 @@ export class DSSQQBridgeEngine {
           return;
         }
         streamedStepCount++;
+        const stepKey = normTurnText(parsed.cleanedText);
+        if (stepKey && sentTurnTexts.has(stepKey)) return;
+        if (stepKey) sentTurnTexts.add(stepKey);
         const shouldQuote = !firstQuotedSent;
         firstQuotedSent = true;
         intermediateChain = intermediateChain.then(async () => {
@@ -3661,10 +3822,26 @@ export class DSSQQBridgeEngine {
       if (resAuto.status === 'unknown') return;
     }
 
-    // 2. 再决定是否发送文字回复：若本轮已发出语音条且正文是重复短句，按 voiceWithText 策略自动去重不重发
+    // 2. 再决定是否发送文字回复：若本轮已发出语音条且正文是重复短句，按 voiceWithText 策略自动去重不重发；若工具已发过相同正文也跳过防重
     const voiceSentThisTurn = wasVoiceSentThisTurn();
+    const toolTextEntry = this.lastToolTextSent.get(sess.sessionId);
+    const toolTextSentThisTurn = Boolean(
+      parsedReply?.cleanedText &&
+      toolTextEntry &&
+      toolTextEntry.at >= startMs &&
+      toolTextEntry.texts.includes(parsedReply.cleanedText.trim()),
+    );
     if (parsedReply?.cleanedText) {
-      if (voiceSentThisTurn && shouldSuppressTextAfterVoice(parsedReply.cleanedText)) {
+      if (toolTextSentThisTurn) {
+        this.pushDiagnostic({
+          accountId: acc.accountId,
+          sessionId: sess.sessionId,
+          stage: 'delivery',
+          outcome: 'skipped',
+          reasonCode: 'TOOL_TEXT_DUPLICATE_SUPPRESSED',
+          summary: '本轮已通过工具发送过相同文字，自动跳过正文重复发送',
+        });
+      } else if (voiceSentThisTurn && shouldSuppressTextAfterVoice(parsedReply.cleanedText)) {
         this.pushDiagnostic({
           accountId: acc.accountId,
           sessionId: sess.sessionId,
@@ -3696,6 +3873,19 @@ export class DSSQQBridgeEngine {
             await new Promise((r) => setTimeout(r, Math.round(gapMs * this.pacingTimeScale)));
           }
           if (!this.deliveryAllowed(ctx)) return;
+          const segKey = normTurnText(segments[i]);
+          if (segKey && sentTurnTexts.has(segKey)) {
+            this.pushDiagnostic({
+              accountId: acc.accountId,
+              sessionId: sess.sessionId,
+              stage: 'delivery',
+              outcome: 'skipped',
+              reasonCode: 'DUPLICATE_TURN_TEXT_SUPPRESSED',
+              summary: '本轮过渡句已发送过相同文本，自动跳过重复段落',
+            });
+            continue;
+          }
+          if (segKey) sentTurnTexts.add(segKey);
           const sent = await this.deliverOutbound(
             acc,
             sess.sessionId,
@@ -3829,8 +4019,21 @@ export class DSSQQBridgeEngine {
     }
     const ctx = deliveryId && this.getDeliveryContext(sessionId, deliveryId);
     if (!ctx) return { ok: false, status: 'blocked', detail: '本轮或任务投递许可已失效' };
+    if (!ctx.task) {
+      return {
+        ok: false,
+        status: 'blocked',
+        detail: '主会话普通文字回复请直接写在回复正文中由桥自动同步到 QQ，禁止调用 qq_send_text（该工具仅限后台创作子代理在任务确定失败时携带 taskId 调用）',
+      };
+    }
     const receipt = await this.deliverOutbound(acc, sess.sessionId, sess.channelType, sess.channelId, cleaned, '回复已发', undefined,
       { replyToEventId: ctx.replyToEventId }, ctx);
+    if (receipt.accepted) {
+      const prev = this.lastToolTextSent.get(sess.sessionId);
+      const now = Date.now();
+      const texts = prev && now - prev.at < 60_000 ? [...prev.texts, cleaned] : [cleaned];
+      this.lastToolTextSent.set(sess.sessionId, { at: now, texts });
+    }
     return { ok: receipt.accepted, status: receipt.status, messageId: receipt.messageId, detail: receipt.detail || receipt.status };
   }
 
@@ -4355,6 +4558,28 @@ export class DSSQQBridgeEngine {
         }
       }
     }
+
+    const nowMs = Date.now();
+    const normOut = finalText.trim().replace(/(?<![.。…])。$/, '').trim();
+    const dedupeOutKey = `${sessionId}::${opts?.replyToEventId || ''}::${normOut}`;
+    const prevOutAt = this.recentOutboundTexts.get(dedupeOutKey);
+    if (prevOutAt && nowMs - prevOutAt < 10_000) {
+      this.pushDiagnostic({
+        accountId: acc.accountId,
+        sessionId,
+        stage: 'delivery',
+        outcome: 'skipped',
+        reasonCode: 'DUPLICATE_OUTBOUND_TEXT_SUPPRESSED',
+        summary: '10 秒内针对同一消息的重复纯文本外发已拦截',
+      });
+      return { accepted: true, status: 'accepted', detail: '10 秒内相同文本已发过，自动去重跳过' };
+    }
+    if (this.recentOutboundTexts.size > 200) {
+      for (const [k, t] of this.recentOutboundTexts) {
+        if (nowMs - t >= 10_000) this.recentOutboundTexts.delete(k);
+      }
+    }
+    this.recentOutboundTexts.set(dedupeOutKey, nowMs);
 
     const simulated = acc.adapterKind === 'sandbox';
     const receipt = simulated

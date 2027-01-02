@@ -143,22 +143,33 @@ function followAssistantSteps(session, checkSession, afterSeq, requestId, sendSt
         mine = false;
       } else if (type === 'turn/end') {
         turn = undefined;
-      } else if (type === 'user/message' && ev.surfaceOp === 'append' && data.source?.kind === 'user') {
+      } else if (
+        type === 'user/message' &&
+        ev.surfaceOp === 'append' &&
+        (data.source?.kind === 'user' || data.source?.kind === 'qq-bridge')
+      ) {
         // 同一会话还可能在处理别的请求。只接本次 prompt，混入其他用户输入时停止转发。
-        if (data.source.rpcId === requestId) mine = true;
+        if (data.source.rpcId === requestId || (data.source?.kind === 'qq-bridge' && !data.source.rpcId)) mine = true;
         else turn = undefined;
       } else if (type === 'assistant/message' && mine && turn !== undefined && data.turn === turn) {
         const msg = data.message;
         if (ev.surfaceOp !== 'append' || data.interrupted || msg?.role !== 'assistant' || msg.source?.kind !== 'model') continue;
         replies.add(ev.seq);
-        // 只有工具调用前的可见文字是过渡句，终稿留给 done。
-        if (Array.isArray(msg.content) && msg.content.some((part) => part.type === 'tool-call')) sendStep(ev);
+        // 模型正文作为 delta 流出，工具调用前进度独立作为 step；完整终稿仍由 done 承载。
+        sendStep(ev);
       }
     }
     const output = waited?.output;
     if (!Array.isArray(output?.records)) return output;
     return { ...output, records: output.records.filter((row) => replies.has((row.type === 'event' ? row.event : row).seq)) };
   };
+}
+
+function normalizeReplyDedupeKey(txt) {
+  return String(txt || '')
+    .trim()
+    .replace(/(?<![.。…])。$/, '')
+    .trim();
 }
 
 function extractRemainingAssistantText(output, sentSeqs, sentTexts) {
@@ -170,6 +181,14 @@ function extractRemainingAssistantText(output, sentSeqs, sentTexts) {
       : Array.isArray(output)
         ? output
         : [];
+
+  const normalizedSent = new Set();
+  if (sentTexts) {
+    for (const s of sentTexts) {
+      const k = normalizeReplyDedupeKey(s);
+      if (k) normalizedSent.add(k);
+    }
+  }
 
   const parts = [];
   for (const item of rawList) {
@@ -187,8 +206,10 @@ function extractRemainingAssistantText(output, sentSeqs, sentTexts) {
     for (const c of candidates) {
       const txt = extractTextFromContent(c);
       if (txt) {
-        if (!sentTexts.has(txt)) {
+        const key = normalizeReplyDedupeKey(txt);
+        if (!sentTexts.has(txt) && (!key || !normalizedSent.has(key))) {
           sentTexts.add(txt);
+          if (key) normalizedSent.add(key);
           parts.push(txt);
         }
         break;
@@ -351,6 +372,43 @@ function extractTurnGeneratedMedia(liveEvents, waitedOutput, afterSeq) {
   return Array.from(found.values());
 }
 
+async function buildFollowupContent(ctx, text, images) {
+  const blocks = [{ type: 'text', text }];
+  if (!Array.isArray(images) || images.length === 0) return blocks;
+  const store = getService(ctx, 'attachments');
+  if (!store || typeof store.saveImage !== 'function') {
+    return blocks;
+  }
+  const maxBytes = 16 * 1024 * 1024;
+  for (const img of images.slice(0, 4)) {
+    const p = typeof img?.localPath === 'string' ? img.localPath.trim() : '';
+    if (!p || !fs.existsSync(p)) continue;
+    try {
+      const stat = fs.statSync(p);
+      if (!stat.isFile() || stat.size <= 0 || stat.size > maxBytes) continue;
+      const buf = fs.readFileSync(p);
+      const mediaType = typeof img.mimeType === 'string' && img.mimeType.startsWith('image/')
+        ? img.mimeType
+        : p.toLowerCase().endsWith('.png')
+          ? 'image/png'
+          : p.toLowerCase().endsWith('.webp')
+            ? 'image/webp'
+            : p.toLowerCase().endsWith('.gif')
+              ? 'image/gif'
+              : 'image/jpeg';
+      const ref = await store.saveImage({
+        data: new Uint8Array(buf),
+        mediaType,
+        name: path.basename(p) || 'qq-image',
+      });
+      blocks.push({ type: 'image', attachment: ref });
+    } catch {
+      // 单张图片存附件失败不影响文字消息送出
+    }
+  }
+  return blocks;
+}
+
 function buildPromptContent(text, images) {
   const blocks = [{ type: 'text', text }];
   if (!Array.isArray(images) || images.length === 0) return blocks;
@@ -403,6 +461,146 @@ async function promptWithImageFallback(controller, sessionId, requestId, text, i
     }
     throw err;
   }
+}
+
+function buildUserMessage(input) {
+  return Object.freeze(
+    structuredClone({
+      ...input,
+      role: 'user',
+      id: crypto.randomUUID(),
+    }),
+  );
+}
+
+let lastPushStatus = { mode: 'none', reason: 'not-used-yet', at: 0 };
+let dshNoticeRuntimePromise = null;
+async function loadDshNoticeRuntime() {
+  if (!dshNoticeRuntimePromise) {
+    dshNoticeRuntimePromise = (async () => {
+      let createUserMessage = buildUserMessage;
+      let SessionId = null;
+      try {
+        const llmMod = await import('@deepseek-ai/dsh-llm');
+        if (typeof llmMod?.createUserMessage === 'function') createUserMessage = llmMod.createUserMessage;
+      } catch {
+        // 使用零依赖 buildUserMessage 兜底，不因 pnpm 隔离缺包而降级成普通用户气泡
+      }
+      try {
+        const sessMod = await import('@deepseek-ai/dsh-session');
+        if (typeof sessMod?.SessionId === 'function') SessionId = sessMod.SessionId;
+      } catch {
+        // ignore
+      }
+      return { createUserMessage, SessionId };
+    })();
+  }
+  return dshNoticeRuntimePromise;
+}
+
+async function resolveLiveAgent(ctx, sessionId, runtime) {
+  const agents = getService(ctx, 'agents');
+  if (!agents) return null;
+  const sid = typeof runtime?.SessionId === 'function' ? runtime.SessionId(sessionId) : sessionId;
+  try {
+    const alive = agents.get?.(sid) || agents.get?.(sessionId) || null;
+    if (alive) return alive;
+  } catch {
+    // ignore
+  }
+  if (typeof agents.resume !== 'function') return null;
+  try {
+    const presets = getService(ctx, 'agentPresets');
+    const setup =
+      presets && typeof presets.mount === 'function'
+        ? async (agentCtx, agent) => {
+            const wanted = String(agent?.session?.header?.agentPreset || 'standard');
+            let id = wanted;
+            if (typeof presets.resolve === 'function') {
+              const resolved = await presets.resolve(wanted);
+              if (resolved?.id) id = String(resolved.id);
+            }
+            await presets.mount(agentCtx, id);
+          }
+        : undefined;
+    const handle = await agents.resume({
+      resumeSessionId: sid,
+      ...(setup ? { setup } : {}),
+    });
+    return handle?.agent ?? handle ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function injectContextBlocks(agent, runtime, contextBlocks) {
+  if (!agent || typeof agent.inject !== 'function' || typeof runtime?.createUserMessage !== 'function') {
+    return false;
+  }
+  try {
+    for (const block of contextBlocks) {
+      agent.inject(
+        runtime.createUserMessage({
+          content: [{ type: 'text', text: block }],
+          source: { kind: 'qq-bridge-context' },
+        }),
+      );
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function followupOrPromptWithImageFallback(ctx, controller, sessionId, requestId, text, images, contextBlocks, signal) {
+  const blocks = Array.isArray(contextBlocks)
+    ? contextBlocks.map((b) => String(b || '').trim()).filter(Boolean)
+    : [];
+  const runtime = await loadDshNoticeRuntime();
+  const agent = await resolveLiveAgent(ctx, sessionId, runtime);
+  let fallbackReason = !agent
+    ? 'agents_unavailable_or_resume_failed'
+    : typeof agent.followup !== 'function'
+      ? 'agent_followup_missing'
+      : 'unknown';
+  if (agent && typeof agent.followup === 'function' && typeof runtime?.createUserMessage === 'function') {
+    const injected = blocks.length === 0 ? true : injectContextBlocks(agent, runtime, blocks);
+    const finalText = injected || blocks.length === 0 ? text : `${blocks.join('\n\n')}\n\n${text}`;
+    const content = await buildFollowupContent(ctx, finalText, images);
+    try {
+      await agent.followup(
+        runtime.createUserMessage({
+          content,
+          source: { kind: 'qq-bridge', rpcId: requestId },
+        }),
+      );
+      lastPushStatus = { mode: 'followup', reason: injected ? 'ok_with_inject' : 'ok_merged_context', at: Date.now() };
+      return requestId;
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      fallbackReason = `followup_error:${err instanceof Error ? err.message : String(err)}`;
+      if (content.length > 1) {
+        try {
+          const fallbackId = `${requestId}_txt`;
+          await agent.followup(
+            runtime.createUserMessage({
+              content: [{ type: 'text', text: finalText }],
+              source: { kind: 'qq-bridge', rpcId: fallbackId },
+            }),
+          );
+          lastPushStatus = { mode: 'followup', reason: 'ok_text_fallback', at: Date.now() };
+          return fallbackId;
+        } catch (err2) {
+          if (signal?.aborted) throw err2;
+          fallbackReason = `followup_txt_error:${err2 instanceof Error ? err2.message : String(err2)}`;
+        }
+      }
+    }
+  }
+  lastPushStatus = { mode: 'prompt', reason: fallbackReason, at: Date.now() };
+  ctx.logger?.warn?.(`[${name}] 推送卡片降级为 sessionController.prompt (${fallbackReason})`);
+  const mergedText = blocks.length > 0 ? `${blocks.join('\n\n')}\n\n${text}` : text;
+  return promptWithImageFallback(controller, sessionId, requestId, mergedText, images, signal);
 }
 
 function sleep(ms) {
@@ -469,16 +667,27 @@ export function apply(ctx, config = {}) {
       const controller = getService(ctx, 'sessionController');
 
       if (method === 'GET' && pathname === '/health') {
+        const workspaceRegistry = getService(ctx, 'workspaceRegistry');
+        const workspaceController = getService(ctx, 'workspaceController');
         return sendJson(res, 200, {
           ok: true,
           host: 'dsh-desktop',
           plugin: name,
-          version: '0.2.4',
+          version: '0.2.10',
           sessionControllerReady: Boolean(controller),
-          workspaceRegistryReady: Boolean(getService(ctx, 'workspaceRegistry')),
+          agentsReady: Boolean(getService(ctx, 'agents')),
+          workspaceRegistryReady: Boolean(workspaceRegistry),
           sessionProjectionsReady: Boolean(getService(ctx, 'sessionProjections')),
           supportsTurnStream: true,
+          supportsProseDelta: true,
+          supportsWorkspaceCreate: Boolean(workspaceController && typeof workspaceController.create === 'function') || Boolean(workspaceRegistry && typeof workspaceRegistry.create === 'function'),
+          supportsSessionDelete: Boolean(workspaceRegistry && typeof workspaceRegistry.deleteSession === 'function') || Boolean(workspaceController && typeof workspaceController.archiveSession === 'function'),
+          supportsWorkspaceDelete: Boolean(workspaceController && typeof workspaceController.delete === 'function') || Boolean(workspaceRegistry && typeof workspaceRegistry.delete === 'function'),
+          supportsModelSelection: true,
           supportsMultimodalImages: true,
+          supportsNoticePush: true,
+          supportsContextInject: true,
+          lastPushStatus,
         });
       }
 
@@ -489,7 +698,103 @@ export function apply(ctx, config = {}) {
       // 0. 拉取 DSH Desktop 中真实存在的工作区列表（名称、主目录、旗下会话 ID）
       if (method === 'GET' && pathname === '/workspaces') {
         const items = readWorkspaces(ctx);
-        return sendJson(res, 200, { ok: true, items });
+        const workspaceRegistry = getService(ctx, 'workspaceRegistry');
+        const workspaceController = getService(ctx, 'workspaceController');
+        const supportsWorkspaceCreate = Boolean(workspaceController && typeof workspaceController.create === 'function') || Boolean(workspaceRegistry && typeof workspaceRegistry.create === 'function');
+        return sendJson(res, 200, { ok: true, items, supportsWorkspaceCreate });
+      }
+
+      // 0.2 拉取 DSH 当前可路由模型和每个模型支持的思考等级
+      if (method === 'GET' && pathname === '/models') {
+        const modelController = getService(ctx, 'modelController');
+        if (!modelController || typeof modelController.catalog !== 'function') {
+          return sendJson(res, 503, { ok: false, error: '当前 DSH 未公开 modelController.catalog 接口' });
+        }
+        const catalog = await modelController.catalog();
+        const items = (catalog.groups || []).flatMap((group) => (group.models || []).map((model) => ({
+          id: String(model.id || ''),
+          label: String(model.name || model.id || ''),
+          provider: String(group.id || ''),
+          reasoningEfforts: (model.reasoning?.efforts || []).map((effort) => String(effort.id || '')).filter(Boolean),
+        }))).filter((model) => model.id && model.provider);
+        return sendJson(res, 200, {
+          ok: true,
+          source: 'modelController.catalog',
+          items,
+          default: catalog.default,
+          failures: catalog.failures || [],
+        });
+      }
+
+      // 0.5 按目录查找或新建 DSH 工作区（用于茶话会每房间独立工作区，避免会话落入「未分组」）
+      if (method === 'POST' && pathname === '/workspaces') {
+        const body = await readJson(req);
+        const targetPath = String(body.path || '').trim();
+        const title = String(body.title || '').trim() || (targetPath ? targetPath.split(/[\\/]/).filter(Boolean).pop() : '新工作区');
+        if (!targetPath) return sendJson(res, 400, { ok: false, error: 'path 不能为空' });
+        const norm = (p) => String(p || '').replace(/[\\/]+$/, '').toLowerCase();
+        const existing = readWorkspaces(ctx).find((w) => norm(w.path) === norm(targetPath));
+        if (existing) {
+          return sendJson(res, 200, { ok: true, workspaceId: existing.workspaceId, title: existing.title, path: existing.path, created: false });
+        }
+        const wsCtrl = getService(ctx, 'workspaceController');
+        const reg = getService(ctx, 'workspaceRegistry');
+        let createdWs = null;
+        if (wsCtrl && typeof wsCtrl.create === 'function') {
+          const r = await wsCtrl.create({ path: targetPath });
+          createdWs = r?.workspace ?? r?.value?.workspace ?? r;
+          const createdId = String(createdWs?.workspaceId || createdWs?.id || '');
+          if (createdId && title && typeof wsCtrl.rename === 'function') {
+            try {
+              const renamed = await wsCtrl.rename({ workspaceId: createdId, title });
+              createdWs = renamed?.workspace ?? renamed?.value?.workspace ?? renamed ?? createdWs;
+            } catch {
+              // 命名失败不影响目录归属，返回 DSH 已登记的实际名称。
+            }
+          }
+        } else if (reg && typeof reg.create === 'function') {
+          createdWs = await reg.create(targetPath, title);
+        } else {
+          return sendJson(res, 501, { ok: false, error: '当前 DSH 版本未暴露 workspaceController.create 接口' });
+        }
+        const createdId = String(createdWs?.workspaceId || createdWs?.id || '');
+        const registered = readWorkspaces(ctx).find((w) => w.workspaceId === createdId || norm(w.path) === norm(targetPath));
+        if (!createdId || !registered || norm(registered.path) !== norm(targetPath)) {
+          return sendJson(res, 502, { ok: false, error: 'DSH 未返回已登记的房间工作区，已停止创建会话' });
+        }
+        return sendJson(res, 200, { ok: true, workspaceId: registered.workspaceId, title: registered.title || title, path: registered.path, created: true });
+      }
+
+      if (method === 'DELETE' && pathname.startsWith('/workspaces/')) {
+        const workspaceId = decodeURIComponent(pathname.slice('/workspaces/'.length));
+        if (!workspaceId) return sendJson(res, 400, { ok: false, error: '缺少 workspaceId' });
+        const wsCtrl = getService(ctx, 'workspaceController');
+        const reg = getService(ctx, 'workspaceRegistry');
+        let deleted = false;
+        let reason;
+        try {
+          if (wsCtrl && typeof wsCtrl.delete === 'function') {
+            await wsCtrl.delete({ workspaceId });
+            deleted = true;
+          } else if (wsCtrl && typeof wsCtrl.remove === 'function') {
+            await wsCtrl.remove({ workspaceId });
+            deleted = true;
+          } else if (reg && typeof reg.delete === 'function') {
+            deleted = Boolean(await reg.delete(workspaceId));
+          } else if (reg && typeof reg.remove === 'function') {
+            await reg.remove(workspaceId);
+            deleted = true;
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/not[- ]?found/i.test(msg)) {
+            deleted = false;
+            reason = 'not_found';
+          } else {
+            throw err;
+          }
+        }
+        return sendJson(res, 200, { ok: true, workspaceId, deleted, ...(reason ? { reason } : {}) });
       }
 
       // 1. 拉取 DSH Desktop 中真实存在的会话列表（解析真实标题、过滤子智能体与空白会话、附带所属工作区名称）
@@ -620,16 +925,34 @@ export function apply(ctx, config = {}) {
       // 2. 在指定 DSH 工作区下新建隔离会话
       if (method === 'POST' && pathname === '/sessions') {
         const body = await readJson(req);
-        let targetCwd = body.cwd || '';
-        if (!targetCwd && body.workspaceId) {
-          const ws = readWorkspaces(ctx).find((w) => w.workspaceId === body.workspaceId);
-          if (ws?.path) targetCwd = ws.path;
+        const { workspaceId } = body;
+        const reg = getService(ctx, 'workspaceRegistry');
+        if (workspaceId !== undefined && (!workspaceId || !reg?.get(workspaceId))) {
+          return sendJson(res, 400, { ok: false, error: 'DSH 工作区不存在或不可用' });
         }
+        let resolvedWorkspaceId = workspaceId;
+        if (!resolvedWorkspaceId && body.cwd) {
+          const normPath = (p) => String(p || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+          const targetCwd = normPath(body.cwd);
+          if (targetCwd) {
+            const matched = readWorkspaces(ctx).find((w) => normPath(w.path) === targetCwd);
+            if (matched?.workspaceId) resolvedWorkspaceId = matched.workspaceId;
+          }
+        }
+        // DSH 原生 session.create 严格要求 workspaceId 与 cwd 二选一，不能同时传入。
         const created = await controller.create({
-          cwd: targetCwd || process.cwd(),
+          ...(resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : { cwd: body.cwd || process.cwd() }),
           ...(body.agentPreset ? { agentPreset: body.agentPreset } : {}),
         });
-        const sessionId = String(created?.sessionId || created?.id);
+        const sessionId = String(created?.sessionId || created?.id || '');
+        if (!sessionId) throw new Error('DSH 未返回会话 ID');
+        if (body.provider && body.model) {
+          if (typeof controller.selectModel !== 'function') return sendJson(res, 501, { ok: false, error: '当前 DSH 版本未提供 sessionController.selectModel' });
+          await controller.selectModel({ sessionId, provider: String(body.provider), model: String(body.model), ...(body.reasoningEffort ? { reasoningEffort: String(body.reasoningEffort) } : {}) });
+        }
+        if (resolvedWorkspaceId && reg.resolveBySession(sessionId)?.id !== resolvedWorkspaceId) {
+          throw new Error(`会话 ${sessionId} 已创建，但未加入指定工作区，请检查归属`);
+        }
         if (body.title && typeof controller.rename === 'function') {
           try {
             await controller.rename({ sessionId, title: String(body.title) });
@@ -640,8 +963,108 @@ export function apply(ctx, config = {}) {
         return sendJson(res, 200, {
           ok: true,
           hostSessionId: sessionId,
+          workspaceId: resolvedWorkspaceId,
           title: body.title || sessionId,
         });
+      }
+
+      if (method === 'DELETE' && pathname.startsWith('/sessions/') && !pathname.endsWith('/cancel')) {
+        const sessionId = decodeURIComponent(pathname.slice('/sessions/'.length));
+        if (!sessionId) return sendJson(res, 400, { ok: false, error: '缺少 sessionId' });
+        try {
+          if (typeof controller.cancel === 'function') await controller.cancel({ sessionId });
+        } catch {
+          // ignore cancel errors before delete
+        }
+        const reg = getService(ctx, 'workspaceRegistry');
+        const wsCtrl = getService(ctx, 'workspaceController');
+        const agentsSvc = getService(ctx, 'agents');
+        const sessionsSvc = getService(ctx, 'sessions');
+        // 释放仍占用写锁的活跃 Agent / Session 句柄，否则 workspaceRegistry.deleteSession 会报 active write handle
+        try {
+          const liveAgent = agentsSvc?.get?.(sessionId);
+          if (liveAgent) {
+            if (typeof liveAgent.dispose === 'function') await liveAgent.dispose();
+            else if (typeof liveAgent[Symbol.asyncDispose] === 'function') await liveAgent[Symbol.asyncDispose]();
+            else if (typeof liveAgent.ctx?.scope?.dispose === 'function') await liveAgent.ctx.scope.dispose();
+          }
+        } catch {
+          // ignore live agent dispose errors
+        }
+        try {
+          const liveSession = sessionsSvc?.get?.(sessionId);
+          if (liveSession) {
+            if (typeof liveSession.close === 'function') await liveSession.close();
+            else if (typeof liveSession.dispose === 'function') await liveSession.dispose();
+            else if (typeof liveSession[Symbol.asyncDispose] === 'function') await liveSession[Symbol.asyncDispose]();
+          }
+        } catch {
+          // ignore live session close errors
+        }
+        await sleep(120);
+
+        let deleted = false;
+        let mode = 'none';
+        if (reg && typeof reg.deleteSession === 'function') {
+          try {
+            await reg.deleteSession(sessionId);
+            deleted = true;
+            mode = 'deleteSession';
+          } catch (err) {
+            const errName = err instanceof Error ? err.name : '';
+            const msg = err instanceof Error ? err.message : String(err);
+            if (errName === 'WorkspaceUnknownSessionError' || /not[- ]?found|unknown session/i.test(msg)) {
+              deleted = false;
+              mode = 'not_found';
+            } else if (
+              errName === 'WorkspaceSessionDeleteUnsupportedError' ||
+              errName === 'SessionAlreadyOwnedError' ||
+              /active write handle|already owned|release/i.test(msg)
+            ) {
+              // 写句柄仍被宿主占用时自动回退归档，确保不会残留到「未分组」
+            } else {
+              throw err;
+            }
+          }
+        }
+        if (!deleted && mode !== 'not_found') {
+          try {
+            if (wsCtrl && typeof wsCtrl.archiveSession === 'function') {
+              await wsCtrl.archiveSession({ sessionId, stopActivity: true });
+              deleted = true;
+              mode = 'archiveSession';
+            } else if (reg && typeof reg.archiveSession === 'function') {
+              await reg.archiveSession(sessionId, { stopActivity: true });
+              deleted = true;
+              mode = 'archiveSession';
+            } else if (typeof controller.delete === 'function') {
+              await controller.delete({ sessionId });
+              deleted = true;
+              mode = 'controller.delete';
+            } else if (typeof controller.remove === 'function') {
+              await controller.remove({ sessionId });
+              deleted = true;
+              mode = 'controller.remove';
+            } else if (typeof controller.archive === 'function') {
+              await controller.archive({ sessionId });
+              deleted = true;
+              mode = 'controller.archive';
+            } else if (typeof controller.close === 'function') {
+              await controller.close({ sessionId });
+              deleted = true;
+              mode = 'controller.close';
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (/not[- ]?found|unknown session/i.test(msg)) {
+              deleted = false;
+              mode = 'not_found';
+            } else {
+              throw err;
+            }
+          }
+        }
+        return sendJson(res, 200, { ok: true, sessionId, deleted, mode });
       }
 
       // 3. 向指定 DSH 会话发送一轮消息并等待本轮回复
@@ -651,6 +1074,10 @@ export function apply(ctx, config = {}) {
         const body = await readJson(req);
         const text = String(body.text || '').trim();
         if (!text) return sendJson(res, 400, { ok: false, error: 'text 不能为空' });
+        if (body.provider && body.model) {
+          if (typeof controller.selectModel !== 'function') return sendJson(res, 501, { ok: false, error: '当前 DSH 版本未提供 sessionController.selectModel' });
+          await controller.selectModel({ sessionId, provider: String(body.provider), model: String(body.model), ...(body.reasoningEffort ? { reasoningEffort: String(body.reasoningEffort) } : {}) });
+        }
 
         const ac = new AbortController();
         const timeoutMs = Number(body.timeoutMs || 120_000);
@@ -662,8 +1089,9 @@ export function apply(ctx, config = {}) {
           // 首次或冷会话允许从 -1 起读
         }
 
+        const contextBlocks = Array.isArray(body.contextBlocks) ? body.contextBlocks : [];
         const requestId = `qq_${crypto.randomBytes(6).toString('hex')}`;
-        await promptWithImageFallback(controller, sessionId, requestId, text, body.images, ac.signal);
+        await followupOrPromptWithImageFallback(ctx, controller, sessionId, requestId, text, body.images, contextBlocks, ac.signal);
 
         let waited = await controller.wait(
           {
@@ -711,6 +1139,10 @@ export function apply(ctx, config = {}) {
         const body = await readJson(req);
         const text = String(body.text || '').trim();
         if (!text) return sendJson(res, 400, { ok: false, error: 'text 不能为空' });
+        if (body.provider && body.model) {
+          if (typeof controller.selectModel !== 'function') return sendJson(res, 501, { ok: false, error: '当前 DSH 版本未提供 sessionController.selectModel' });
+          await controller.selectModel({ sessionId, provider: String(body.provider), model: String(body.model), ...(body.reasoningEffort ? { reasoningEffort: String(body.reasoningEffort) } : {}) });
+        }
 
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',
@@ -740,10 +1172,21 @@ export function apply(ctx, config = {}) {
         }
         const sentSeqs = new Set();
         const sentTexts = new Set();
+        let streamedProse = '';
         const sendStep = (ev) => {
           if (closed || res.writableEnded || sentSeqs.has(ev?.seq)) return;
           const stepText = extractAssistantStepFromEvent(ev);
           if (!stepText) return;
+          const message = ev?.data?.message || ev?.message;
+          const hasToolCall = Array.isArray(message?.content) && message.content.some((part) => part?.type === 'tool-call');
+          if (!hasToolCall) {
+            if (stepText === streamedProse) return;
+            const delta = stepText.startsWith(streamedProse) ? stepText.slice(streamedProse.length) : stepText;
+            if (!stepText.startsWith(streamedProse)) writeSse({ type: 'reset' });
+            streamedProse = stepText;
+            if (delta) writeSse({ type: 'delta', delta });
+            return;
+          }
           if (typeof ev?.seq === 'number') sentSeqs.add(ev.seq);
           if (sentTexts.has(stepText)) return;
           sentTexts.add(stepText);
@@ -762,8 +1205,9 @@ export function apply(ctx, config = {}) {
           else if (Array.isArray(before?.events) && Number.isSafeInteger(before.events.at(-1)?.seq)) {
             afterSeq = Math.max(afterSeq, before.events.at(-1).seq);
           }
+          const contextBlocks = Array.isArray(body.contextBlocks) ? body.contextBlocks : [];
           const requestId = `qq_${crypto.randomBytes(6).toString('hex')}`;
-          const accepted = await promptWithImageFallback(controller, sessionId, requestId, text, body.images, ac.signal);
+          const accepted = await followupOrPromptWithImageFallback(ctx, controller, sessionId, requestId, text, body.images, contextBlocks, ac.signal);
           const session = before ?? current();
           const checkSession = () => {
             if (current() !== session) throw new Error('DSH 会话已切换，停止转发。');
@@ -851,7 +1295,7 @@ export function apply(ctx, config = {}) {
   });
 
   server.listen(port, host, () => {
-    ctx.logger?.info?.(`[${name}] v0.2.6 listening on http://${host}:${port}`);
+    ctx.logger?.info?.(`[${name}] v0.2.10 listening on http://${host}:${port}`);
   });
 
   ctx.effect(() => () => {

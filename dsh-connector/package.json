@@ -1,6 +1,6 @@
 {
   "name": "dss-qq-bridge-dsh-connector",
-  "version": "0.2.6",
+  "version": "0.2.10",
   "type": "module",
   "private": true,
   "description": "DSS-QQ-Bridge 的 DSH Desktop 轻量宿主接入器：桥内零模型配置，直接暴露 DSH 原生 Session 列表、新建隔离会话与续聊接口",
@@ -11,5 +11,9 @@
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-llm": "*",
+    "@deepseek-ai/dsh-session": "*"
   }
 }

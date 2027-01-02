@@ -131,11 +131,15 @@ export class DshConnectorDriver implements HostDriver {
     return data.items ?? [];
   }
 
-  async createHostSession(title?: string, cwd?: string): Promise<{ hostSessionId: string; title?: string }> {
+  async createHostSession(title?: string, cwd?: string, workspaceId?: string): Promise<{ hostSessionId: string; title?: string }> {
     const res = await fetch(`${this.endpointUrl}/sessions`, {
       method: 'POST',
       headers: this.headers(),
-      body: JSON.stringify({ title, ...(cwd ? { cwd } : {}) }),
+      body: JSON.stringify({
+        title,
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(cwd ? { cwd } : {}),
+      }),
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) {
@@ -150,10 +154,12 @@ export class DshConnectorDriver implements HostDriver {
     sessionKey: string,
     _soulId: string | null,
     cwd?: string,
+    workspaceId?: string,
+    title?: string,
   ): Promise<{ hostSessionId: string; isolated: boolean }> {
     let existing = this.boundSessions.get(sessionKey);
     if (!existing) {
-      const created = await this.createHostSession(`QQ隔离 · ${sessionKey}`, cwd);
+      const created = await this.createHostSession(title || `QQ · ${sessionKey}`, cwd, workspaceId);
       existing = created.hostSessionId;
       this.boundSessions.set(sessionKey, existing);
     }
@@ -214,23 +220,25 @@ export class DshConnectorDriver implements HostDriver {
       const { hostSessionId } = await this.ensureSession(input.sessionKey, input.soulId ?? null);
       this.activeTurnSession.set(turnId, hostSessionId);
 
+      const contextBlocks: string[] = [];
       const lines: string[] = [];
       const currentSessionId = input.sessionKey;
       const emojiHint = formatEmojiPolicyHint(input.emojiPolicy);
       if (!this.faceHintSent.has(hostSessionId)) {
         this.faceHintSent.add(hostSessionId);
-        lines.push('[QQ桥提示] ① 表情使用须遵守下方当前会话的「表情策略」；② 自定义表情包完全由你自主经营，无需等用户提醒：看到对方发来有趣/贴合你人设的表情图片可直接调 qq_collect_sticker 收藏（自动去重），也可主动调 qq_discover_stickers 从机器人 QQ 收藏夹或本机表情包目录挑选入库；③ 发语音/图/视频/戳一戳/贴表情请调用对应 QQ MCP 工具并传入下方 sessionId；生成了本机 WAV 语音或成品图后请直接调 qq_send_voice / qq_send_image 发到 QQ，严禁把本机磁盘绝对路径贴进 QQ 群聊正文；④ 只在本轮有桥登记的任务编号和创作许可时派发后台创作。');
+        contextBlocks.push('[QQ桥提示] ① 主会话普通文字回复请直接写在回复正文中由桥自动同步到 QQ，切勿调用 qq_send_text（该工具仅限后台创作子代理在确定失败时携带 taskId 调用）；② 表情使用须遵守当前会话的「表情策略」；③ 自定义表情包由你自主经营，看到有趣/贴合人设的表情图片可调 qq_collect_sticker 收藏，也可调 qq_discover_stickers 从收藏夹或本机表情目录挑选入库；④ 发语音/图/视频/戳一戳/贴表情请调对应 QQ MCP 工具并传入 sessionId，严禁把本机磁盘绝对路径贴进 QQ 群聊正文；⑤ 仅在本轮有桥登记的任务编号和创作许可时派发后台创作。');
       }
       const policyCacheKey = `${hostSessionId}::${currentSessionId}`;
       if (emojiHint.fullRule && this.lastEmojiPolicySent.get(policyCacheKey) !== emojiHint.fullRule) {
         this.lastEmojiPolicySent.set(policyCacheKey, emojiHint.fullRule);
-        lines.push(`[当前会话表情策略] ${emojiHint.fullRule}`);
+        contextBlocks.push(`[当前会话表情策略] ${emojiHint.fullRule}`);
       }
       const compactEmojiSuffix = emojiHint.compactTag ? ` ${emojiHint.compactTag}` : '';
-      const channelTag =
+      const noticeHeader =
         input.channelType === 'group'
-          ? `[QQ群 ${input.channelName}(${input.channelId}) sessionId=${currentSessionId}${compactEmojiSuffix}]`
-          : `[QQ私聊 sessionId=${currentSessionId}${compactEmojiSuffix}]`;
+          ? `【QQ群 · ${input.channelName}】(${input.channelId} · sessionId=${currentSessionId}${compactEmojiSuffix})`
+          : `【QQ私聊】(sessionId=${currentSessionId}${compactEmojiSuffix})`;
+      lines.push(noticeHeader);
       // 本人发言绝不传 QQ 网名误导 Agent：若配置了本人称呼则直接用该称呼，否则提示 Agent 沿用平时对本人的称呼
       const speakerLabel = input.isOwner
         ? input.ownerDisplayName
@@ -238,26 +246,32 @@ export class DshConnectorDriver implements HostDriver {
           : `用户本人(即与你对话的本人用户，请沿用你平时对用户的称呼，勿用QQ网名；QQ:${input.speakerId})`
         : `${input.channelType === 'group' ? '群友' : '好友'}「${input.speakerDisplayName}」(QQ:${input.speakerId})`;
       if (input.recentContext && input.recentContext.length > 0) {
-        lines.push('[本群近期公开对话（供理解前情，包含群友消息与语音转写）]');
+        const ctxLines = ['[本群近期公开对话（供理解前情，包含群友消息与语音转写）]'];
         for (const ctxMsg of input.recentContext) {
-          lines.push(`- ${ctxMsg.isBot ? '你(刚才说)' : ctxMsg.senderName}：${ctxMsg.text}`);
+          ctxLines.push(`- ${ctxMsg.isBot ? '你(刚才说)' : ctxMsg.senderName}：${ctxMsg.text}`);
         }
+        contextBlocks.push(ctxLines.join('\n'));
       }
       if (input.quotedMessage) {
         lines.push(`[引用 ${input.quotedMessage.senderName}：「${input.quotedMessage.text}」]`);
       }
       for (const m of input.messages) {
-        lines.push(`${channelTag} ${speakerLabel}：${m.text}`);
+        lines.push(`${speakerLabel}：${m.text}`);
       }
       if (input.isNaturalChimeIn) {
         lines.push(formatNaturalAmbientPrompt(input.naturalMeta, currentSessionId));
       }
-      if (input.deliveryId) lines.push('本轮 QQ 发送工具参数 sessionId=' + input.sessionKey + ' deliveryId=' + input.deliveryId + '。仅本轮有效，勿发到聊天中。');
+      if (input.deliveryId) {
+        lines.push(
+          `本轮 QQ 媒体/互动工具参数 sessionId=${input.sessionKey} deliveryId=${input.deliveryId}（普通文字直接回复正文即可，勿调 qq_send_text，勿把编号发到聊天中）。`,
+        );
+      }
       if (input.creativeSubagentHint) {
         lines.push(input.creativeSubagentHint);
       }
 
       const payloadText = lines.join('\n');
+      const contextPayload = contextBlocks.length > 0 ? contextBlocks : undefined;
 
       const imagesPayload = input.images && input.images.length > 0 ? input.images : undefined;
 
@@ -268,6 +282,7 @@ export class DshConnectorDriver implements HostDriver {
           headers: this.headers(),
           body: JSON.stringify({
             text: payloadText,
+            contextBlocks: contextPayload,
             images: imagesPayload,
             timeoutMs: this.timeoutMs,
           }),
@@ -339,6 +354,7 @@ export class DshConnectorDriver implements HostDriver {
         headers: this.headers(),
         body: JSON.stringify({
           text: payloadText,
+          contextBlocks: contextPayload,
           images: imagesPayload,
           timeoutMs: this.timeoutMs,
         }),

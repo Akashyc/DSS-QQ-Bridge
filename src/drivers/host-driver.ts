@@ -36,10 +36,10 @@ export interface HostDriver {
   readonly capabilities: HostCapabilityManifest;
 
   probe(agentName: string, soulId: string | null): Promise<HostProbeResult>;
-  ensureSession(sessionKey: string, soulId: string | null, cwd?: string): Promise<{ hostSessionId: string; isolated: boolean }>;
+  ensureSession(sessionKey: string, soulId: string | null, cwd?: string, workspaceId?: string, title?: string): Promise<{ hostSessionId: string; isolated: boolean }>;
   listHostWorkspaces?(): Promise<HostRemoteWorkspaceSummary[]>;
   listHostSessions?(): Promise<HostRemoteSessionSummary[]>;
-  createHostSession?(title?: string, cwd?: string): Promise<{ hostSessionId: string; title?: string }>;
+  createHostSession?(title?: string, cwd?: string, workspaceId?: string): Promise<{ hostSessionId: string; title?: string }>;
   getBoundSessionId?(sessionKey: string): string | null;
   setBoundSessionId?(sessionKey: string, hostSessionId: string | null): void;
   runTurn(input: HostTurnInput): Promise<HostTurnResult>;

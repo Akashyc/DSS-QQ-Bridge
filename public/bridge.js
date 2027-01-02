@@ -1,5 +1,6 @@
 let STATE = null
 let SELECTED_ACCOUNT_ID = ''
+let SELECTED_SESS_ACCOUNT_ID = ''
 let SELECTED_SESSION_ID = ''
 let ACTIVE_SESS_SUBTAB = 'binding'
 let PENDING_MIGRATE_TO = null
@@ -7,6 +8,8 @@ let CACHED_WORKSPACES = []
 let CACHED_REMOTE_SESSIONS = []
 let BATCH_MODE = false
 const BATCH_SELECTED = new Set()
+let REMOTE_CONTACTS_CACHE = { accountId: '', friends: [], groups: [], ok: false, detail: '' }
+const ADD_CONTACTS_PICKED = new Set()
 
 async function api(path, body) {
   const res = await fetch(path, {
@@ -33,7 +36,13 @@ const tabs = [
   ['tools', 'QQ 工具与表情', 'tools'],
   ['monitor', '实时流与日志', 'chart']
 ].map(([id, title, icon]) => ({ id, title, icon, nodes: [document.getElementById(`tab-${id}`)] }))
-const terminal = window.DSSNexus.mount({ title: 'QQ 桥接', themeKey: 'dss-qq-theme', tabs, toolbar: [document.querySelector('.top-actions')] })
+const terminal = window.DSSNexus.mount({
+  title: 'QQ 桥接',
+  themeKey: 'dss-qq-theme',
+  tabs,
+  toolbar: [document.querySelector('.top-actions')],
+  extras: [document.getElementById('dlg-add-contacts')].filter(Boolean)
+})
 window.switchTab = function (id) {
   terminal.select(id)
 }
@@ -380,12 +389,60 @@ function renderAccounts() {
 }
 
 // ==================== 3. 会话与规则 ====================
+function syncSessionAccountFilter() {
+  const sel = document.getElementById('sess-account-filter')
+  if (!sel || !STATE) return
+  const accounts = STATE.accounts || []
+  if (!accounts.length) {
+    SELECTED_SESS_ACCOUNT_ID = ''
+    sel.innerHTML = '<option value="">请先添加机器人账号</option>'
+    return
+  }
+  const validIds = new Set(accounts.map((a) => a.accountId))
+  if (
+    !SELECTED_SESS_ACCOUNT_ID ||
+    (SELECTED_SESS_ACCOUNT_ID !== '__all__' && !validIds.has(SELECTED_SESS_ACCOUNT_ID))
+  ) {
+    SELECTED_SESS_ACCOUNT_ID =
+      SELECTED_ACCOUNT_ID && validIds.has(SELECTED_ACCOUNT_ID) ? SELECTED_ACCOUNT_ID : accounts[0].accountId
+  }
+  const opts = accounts.map(
+    (a) =>
+      `<option value="${escapeHtml(a.accountId)}">${escapeHtml(a.botDisplayName || a.remark || a.botSelfId || a.accountId)} (${a.connected ? '在线' : '离线'})</option>`,
+  )
+  if (accounts.length > 1) {
+    opts.push('<option value="__all__">全部账号</option>')
+  }
+  sel.innerHTML = opts.join('')
+  sel.value = SELECTED_SESS_ACCOUNT_ID
+}
+
+window.onSessionAccountFilterChange = function () {
+  const sel = document.getElementById('sess-account-filter')
+  SELECTED_SESS_ACCOUNT_ID = sel ? sel.value : ''
+  BATCH_SELECTED.clear()
+  renderSessionList()
+  renderSessionDetail()
+}
+
+function getSelectedSessionAccount() {
+  const accounts = STATE?.accounts || []
+  if (SELECTED_SESS_ACCOUNT_ID && SELECTED_SESS_ACCOUNT_ID !== '__all__') {
+    const found = accounts.find((a) => a.accountId === SELECTED_SESS_ACCOUNT_ID)
+    if (found) return found
+  }
+  return getSelectedAccount() || accounts[0] || null
+}
+
 function getFilteredSessions() {
   const q = (document.getElementById('sess-search')?.value || '').trim().toLowerCase()
   const flt = document.getElementById('sess-filter')?.value || 'all'
   const grp = document.getElementById('sess-group-filter')?.value || ''
   return [...STATE.sessions]
     .filter((s) => {
+      if (SELECTED_SESS_ACCOUNT_ID && SELECTED_SESS_ACCOUNT_ID !== '__all__' && s.accountId !== SELECTED_SESS_ACCOUNT_ID) {
+        return false
+      }
       if (flt === 'fav' && !s.favorite) return false
       if (flt === 'open' && !s.open) return false
       if (flt === 'closed' && s.open) return false
@@ -409,15 +466,22 @@ window.selectSession = function (id) {
   document.querySelector('#session-list [aria-pressed="true"]')?.focus({ preventScroll: true })
 }
 function renderSessionList() {
+  syncSessionAccountFilter()
   // 更新分组筛选下拉
   const grpSel = document.getElementById('sess-group-filter')
   if (grpSel) {
     const curVal = grpSel.value
-    const tags = Array.from(new Set(STATE.sessions.map((s) => s.groupTag).filter(Boolean)))
+    const scopedSessions =
+      SELECTED_SESS_ACCOUNT_ID && SELECTED_SESS_ACCOUNT_ID !== '__all__'
+        ? STATE.sessions.filter((s) => s.accountId === SELECTED_SESS_ACCOUNT_ID)
+        : STATE.sessions
+    const tags = Array.from(new Set(scopedSessions.map((s) => s.groupTag).filter(Boolean)))
     grpSel.innerHTML = `<option value="">全部分组</option>${tags.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('')}`
     grpSel.value = tags.includes(curVal) ? curVal : ''
   }
 
+  const showAccBadge = SELECTED_SESS_ACCOUNT_ID === '__all__'
+  const accMap = new Map((STATE.accounts || []).map((a) => [a.accountId, a.botDisplayName || a.remark || a.botSelfId || a.accountId]))
   const list = getFilteredSessions()
   const cur = getSelectedSession()
   document.getElementById('session-list').innerHTML = list.length
@@ -426,6 +490,7 @@ function renderSessionList() {
           const b = s.hostBinding
           const displayName = s.remark ? `${s.remark}` : s.name
           const checked = BATCH_SELECTED.has(s.sessionId) ? 'checked' : ''
+          const accBadge = showAccBadge ? `<span class="badge">${escapeHtml(accMap.get(s.accountId) || s.accountId)}</span>` : ''
           return `
           <div class="list-item">
             ${BATCH_MODE ? `<input type="checkbox" ${checked} aria-label="勾选${escapeHtml(displayName)}" value="${escapeHtml(s.sessionId)}" onchange="toggleBatchItem(this.value)" />` : ''}
@@ -439,14 +504,14 @@ function renderSessionList() {
               </span>
               <span class="row-nowrap muted" style="justify-content:space-between;margin-top:4px;">
                 <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${b?.hostSessionId ? escapeHtml(b.hostSessionTitle || '已绑宿主会话') : '○首句自动建'}</span>
-                ${s.groupTag ? `<span class="badge">${escapeHtml(s.groupTag)}</span>` : `<span>${s.channelType === 'group' ? '群' : '私聊'}</span>`}
+                <span class="row-nowrap" style="gap:4px;">${accBadge}${s.groupTag ? `<span class="badge">${escapeHtml(s.groupTag)}</span>` : `<span>${s.channelType === 'group' ? '群' : '私聊'}</span>`}</span>
               </span>
             </button>
           </div>
         `
         })
         .join('')
-    : '<div class="muted" style="padding:12px 4px;">没有匹配的会话</div>'
+    : '<div class="muted" style="padding:12px 4px;">没有匹配的会话，可点上方「+ 添加」从 QQ 导入</div>'
 
   const lbl = document.getElementById('batch-count-label')
   if (lbl) lbl.textContent = `已选 ${BATCH_SELECTED.size} 个会话`
@@ -504,7 +569,8 @@ function renderSessionDetail() {
 
   document.getElementById('cfg-template-select').value = s.templateId || ''
   const btnOpen = document.getElementById('btn-toggle-open')
-  btnOpen.textContent = s.open ? '✓ 已开放（点此关闭）' : '未开放（点此开放）'
+  btnOpen.textContent = s.open ? '✓ 已开放' : '未开放'
+  btnOpen.title = s.open ? '当前已开放，点击关闭' : '当前未开放，点击开放'
   btnOpen.dataset.dssWhaleButton = s.open ? 'outline' : 'primary'
 
   const acc = STATE.accounts.find((a) => a.accountId === s.accountId)
@@ -1534,6 +1600,171 @@ window.applyBatchAction = async function (openVal) {
     ...(typeof openVal === 'boolean' ? { open: openVal } : {}),
     ...(tpl ? { templateId: tpl } : {})
   })
+  await refreshState()
+}
+window.batchDeleteSessions = async function () {
+  const ids = Array.from(BATCH_SELECTED)
+  if (!ids.length) {
+    await notify('请先勾选至少一个要删除的会话')
+    return
+  }
+  const ok = await ask(`确定删除所选 ${ids.length} 个会话的本地规则与绑定吗？（不会删除 DSH 历史对话记录）`, 'confirm')
+  if (!ok) return
+  await api('/api/session/batch-delete', { sessionIds: ids })
+  BATCH_SELECTED.clear()
+  await refreshState()
+}
+window.deleteCurrentSession = async function () {
+  const s = getSelectedSession()
+  if (!s) return
+  const ok = await ask(`确定从本地列表删除「${s.remark || s.name}」吗？（不会删除 DSH 历史对话记录）`, 'confirm')
+  if (!ok) return
+  await api('/api/session/batch-delete', { sessionIds: [s.sessionId] })
+  BATCH_SELECTED.delete(s.sessionId)
+  if (SELECTED_SESSION_ID === s.sessionId) SELECTED_SESSION_ID = ''
+  await refreshState()
+}
+
+// 弹窗添加好友与群
+window.openAddContactDialog = async function () {
+  const acc = getSelectedSessionAccount()
+  if (!acc) {
+    await notify('请先在「账号与工作区」添加一个机器人账号')
+    return
+  }
+  ADD_CONTACTS_PICKED.clear()
+  document.getElementById('dlg-add-acc-label').textContent = `当前账号：${acc.botDisplayName || acc.remark || acc.botSelfId} (${acc.connected ? '在线' : '离线'})`
+  const dlg = document.getElementById('dlg-add-contacts')
+  if (dlg && typeof dlg.showModal === 'function') dlg.showModal()
+  await loadRemoteContactsForDialog(false)
+}
+window.closeAddContactDialog = function () {
+  const dlg = document.getElementById('dlg-add-contacts')
+  if (dlg && typeof dlg.close === 'function') dlg.close()
+}
+window.loadRemoteContactsForDialog = async function (force) {
+  const acc = getSelectedSessionAccount()
+  if (!acc) return
+  const listEl = document.getElementById('dlg-add-list')
+  if (!force && REMOTE_CONTACTS_CACHE.accountId === acc.accountId && REMOTE_CONTACTS_CACHE.ok) {
+    renderAddContactsList()
+    return
+  }
+  listEl.innerHTML = '<div class="muted" style="padding:18px;text-align:center;">正在从当前账号拉取好友与群列表...</div>'
+  const res = await api('/api/account/remote-contacts', { accountId: acc.accountId }).catch(() => ({
+    ok: false,
+    friends: [],
+    groups: [],
+    detail: '拉取失败',
+  }))
+  REMOTE_CONTACTS_CACHE = {
+    accountId: acc.accountId,
+    friends: res.friends || [],
+    groups: res.groups || [],
+    ok: Boolean(res.ok),
+    detail: res.detail || '',
+  }
+  renderAddContactsList()
+}
+function getAddDialogEntries() {
+  const q = (document.getElementById('dlg-add-search')?.value || '').trim().toLowerCase()
+  const typeFlt = document.getElementById('dlg-add-type')?.value || 'all'
+  const all = [
+    ...REMOTE_CONTACTS_CACHE.groups.map((g) => ({ ...g, channelType: 'group' })),
+    ...REMOTE_CONTACTS_CACHE.friends.map((f) => ({ ...f, channelType: 'private' })),
+  ]
+  return all.filter((e) => {
+    if (typeFlt !== 'all' && e.channelType !== typeFlt) return false
+    if (q && !`${e.name} ${e.channelId}`.toLowerCase().includes(q)) return false
+    return true
+  })
+}
+window.renderAddContactsList = function () {
+  const listEl = document.getElementById('dlg-add-list')
+  if (!REMOTE_CONTACTS_CACHE.ok) {
+    listEl.innerHTML = `<div class="muted" style="padding:18px;text-align:center;">${escapeHtml(REMOTE_CONTACTS_CACHE.detail || '当前账号未连接，可使用下方手动输入添加')}</div>`
+    document.getElementById('dlg-add-count').textContent = '已选 0 项'
+    return
+  }
+  const entries = getAddDialogEntries()
+  listEl.innerHTML = entries.length
+    ? entries
+        .map((e) => {
+          const key = `${e.channelType}:${e.channelId}`
+          const checked = ADD_CONTACTS_PICKED.has(key) ? 'checked' : ''
+          return `
+            <label class="add-contact-row ${e.alreadyAdded ? 'is-added' : ''}">
+              <input type="checkbox" class="sticker-check add-contact-check" ${e.alreadyAdded ? 'disabled' : checked} onchange="toggleAddContactPick('${escapeHtml(key)}', this.checked)" />
+              <span class="badge ${e.channelType === 'group' ? 'accent' : ''}">${e.channelType === 'group' ? '群聊' : '好友'}</span>
+              <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(e.name)}</span>
+              <span class="muted mono">${escapeHtml(e.channelId)}</span>
+              ${e.alreadyAdded ? '<span class="badge ok">已添加</span>' : ''}
+            </label>
+          `
+        })
+        .join('')
+    : '<div class="muted" style="padding:18px;text-align:center;">没有匹配的好友或群</div>'
+  document.getElementById('dlg-add-count').textContent = `已选 ${ADD_CONTACTS_PICKED.size} 项`
+}
+window.toggleAddContactPick = function (key, checked) {
+  if (checked) ADD_CONTACTS_PICKED.add(key)
+  else ADD_CONTACTS_PICKED.delete(key)
+  document.getElementById('dlg-add-count').textContent = `已选 ${ADD_CONTACTS_PICKED.size} 项`
+}
+window.selectAllAvailableContacts = function () {
+  for (const e of getAddDialogEntries()) {
+    if (!e.alreadyAdded) ADD_CONTACTS_PICKED.add(`${e.channelType}:${e.channelId}`)
+  }
+  renderAddContactsList()
+}
+window.confirmImportSelectedContacts = async function () {
+  const acc = getSelectedSessionAccount()
+  if (!acc) return
+  const keys = Array.from(ADD_CONTACTS_PICKED)
+  if (!keys.length) {
+    await notify('请先勾选至少一个好友或群')
+    return
+  }
+  const byKey = new Map(
+    [
+      ...REMOTE_CONTACTS_CACHE.groups.map((g) => [`group:${g.channelId}`, { ...g, channelType: 'group' }]),
+      ...REMOTE_CONTACTS_CACHE.friends.map((f) => [`private:${f.channelId}`, { ...f, channelType: 'private' }]),
+    ],
+  )
+  let lastSid = ''
+  for (const k of keys) {
+    const item = byKey.get(k)
+    if (!item) continue
+    const res = await api('/api/session/create', {
+      accountId: acc.accountId,
+      channelType: item.channelType,
+      channelId: item.channelId,
+      name: item.name,
+    })
+    if (res?.session?.sessionId) lastSid = res.session.sessionId
+  }
+  ADD_CONTACTS_PICKED.clear()
+  REMOTE_CONTACTS_CACHE.ok = false
+  closeAddContactDialog()
+  if (lastSid) SELECTED_SESSION_ID = lastSid
+  await refreshState()
+}
+window.manualAddContactFromDialog = async function () {
+  const acc = getSelectedSessionAccount()
+  if (!acc) return
+  const channelType = document.getElementById('dlg-manual-type').value
+  const channelId = document.getElementById('dlg-manual-id').value.trim()
+  const name = document.getElementById('dlg-manual-name').value.trim() || channelId
+  if (!channelId) {
+    await notify('请输入群号或 QQ 号')
+    return
+  }
+  const res = await api('/api/session/create', { accountId: acc.accountId, channelType, channelId, name })
+  document.getElementById('dlg-manual-id').value = ''
+  document.getElementById('dlg-manual-name').value = ''
+  REMOTE_CONTACTS_CACHE.ok = false
+  closeAddContactDialog()
+  if (res?.session?.sessionId) SELECTED_SESSION_ID = res.session.sessionId
   await refreshState()
 }
 window.toggleSessionFavorite = async function () {

@@ -335,6 +335,13 @@ export function createBridgeHttpServer(engine: DSSQQBridgeEngine) {
         return sendJson(res, 200, { ...resSync, state: engine.getSnapshot() });
       }
 
+      if (method === 'POST' && pathname === '/api/account/remote-contacts') {
+        const body = await readJsonBody<{ accountId?: string }>(req);
+        if (!body.accountId) return sendJson(res, 400, { ok: false, detail: '缺少 accountId' });
+        const resContacts = await engine.fetchRemoteContacts(body.accountId);
+        return sendJson(res, 200, resContacts);
+      }
+
       // --- 外部 OneBot v11 正向 WS 接入 ---
       if (method === 'POST' && pathname === '/api/account/connect-onebot') {
         const body = await readJsonBody<{
@@ -405,6 +412,12 @@ export function createBridgeHttpServer(engine: DSSQQBridgeEngine) {
           });
         }
         return sendJson(res, 200, { ok: true, state: engine.getSnapshot() });
+      }
+
+      if (method === 'POST' && pathname === '/api/session/batch-delete') {
+        const body = await readJsonBody<{ sessionIds?: string[] }>(req);
+        const resDel = engine.deleteSessions(body.sessionIds || []);
+        return sendJson(res, 200, { ok: true, ...resDel, state: engine.getSnapshot() });
       }
 
       // --- 群内快捷申请桌面批复 ---

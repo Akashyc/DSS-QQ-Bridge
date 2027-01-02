@@ -95,7 +95,6 @@
                 </div>
                 <div class="row">
                   <button class="btn sm" id="btn-reconnect-saved" onclick="reconnectSaved()">一键重连</button>
-                  <button class="btn sm" onclick="syncAccountRoster()">同步好友和群</button>
                   <button class="btn sm" id="btn-toggle-acc-pause" onclick="toggleAccountPause()">暂停</button>
                   <button class="btn danger sm" onclick="removeCurrentAccount()">删除账号</button>
                 </div>
@@ -310,8 +309,12 @@
           <div class="card sticky-list col" style="gap:10px;">
             <div class="card-hd" style="margin-bottom:0;">
               <div class="card-title">好友与群</div>
-              <button class="btn xs" onclick="toggleBatchMode()" id="btn-batch-mode">批量勾选</button>
+              <div class="row-nowrap" style="gap:6px;">
+                <button class="btn primary xs" onclick="openAddContactDialog()" id="btn-add-contact">+ 添加</button>
+                <button class="btn xs" onclick="toggleBatchMode()" id="btn-batch-mode">批量勾选</button>
+              </div>
             </div>
+            <select id="sess-account-filter" aria-label="按机器人账号筛选" onchange="onSessionAccountFilterChange()"></select>
             <input type="text" id="sess-search" placeholder="搜索名称、备注、分组或号码..." oninput="renderSessionList()" />
             <div class="row" style="gap:6px;">
               <select id="sess-filter" aria-label="筛选会话" style="flex:1;" onchange="renderSessionList()">
@@ -343,10 +346,11 @@
                   <option value="silent">套用：完全静默</option>
                 </select>
               </div>
-              <div class="row" style="gap:6px;">
+              <div class="batch-actions-grid">
                 <button class="btn primary xs" onclick="applyBatchAction(undefined)">应用模板</button>
                 <button class="btn ok xs" onclick="applyBatchAction(true)">批量开放</button>
-                <button class="btn danger xs" onclick="applyBatchAction(false)">批量关闭</button>
+                <button class="btn xs" onclick="applyBatchAction(false)">批量关闭</button>
+                <button class="btn danger xs" onclick="batchDeleteSessions()">批量删除</button>
               </div>
             </div>
 
@@ -363,22 +367,20 @@
 
             <div id="session-detail-wrap" class="card col" style="gap:16px;">
               <!-- 顶部会话头栏 -->
-              <div class="row" style="justify-content:space-between;align-items:flex-start;">
-                <div class="stack-sm" style="gap:4px;">
-                  <div class="row">
+              <div class="stack-sm" style="gap:8px;">
+                <div class="row" style="justify-content:space-between;align-items:center;">
+                  <div class="row" style="min-width:0;">
                     <button class="star-btn" id="sess-fav-btn" onclick="toggleSessionFavorite()" title="收藏置顶" aria-label="收藏置顶" aria-pressed="false">
                       <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path id="favorite-path" d="M12 2l3 6.5 7 1-5 5 1.2 7L12 18l-6.2 3.5 1.2-7-5-5 7-1z"/></svg>
                     </button>
                     <strong id="sess-title" style="font-size:17px;">--</strong>
                     <span class="badge" id="sess-type-badge">--</span>
                   </div>
-                  <div class="row" style="gap:6px;">
-                    <input type="text" id="sess-remark-in" placeholder="加个本机备注名..." style="width:160px;" onchange="saveSessionMeta()" />
-                    <input type="text" id="sess-grouptag-in" placeholder="分组标签（如 常用群）" style="width:150px;" onchange="saveSessionMeta()" />
-                    <span class="muted mono" id="sess-id-label"></span>
-                  </div>
+                  <span class="muted mono" id="sess-id-label"></span>
                 </div>
-                <div class="row">
+                <div class="sess-head-toolbar">
+                  <input type="text" id="sess-remark-in" placeholder="加个本机备注名..." onchange="saveSessionMeta()" />
+                  <input type="text" id="sess-grouptag-in" placeholder="分组标签" onchange="saveSessionMeta()" />
                   <select id="cfg-template-select" onchange="applySessionTemplate()" title="会话模板">
                     <option value="">模板：跟随账号默认</option>
                     <option value="private-companion">模板：私人陪伴</option>
@@ -388,7 +390,8 @@
                     <option value="silent">模板：完全静默</option>
                   </select>
                   <button class="btn sm" id="btn-toggle-open" onclick="toggleSessionOpen()">开放</button>
-                  <button class="btn ghost sm" onclick="clearAllOverrides()">重置全部覆盖</button>
+                  <button class="btn ghost sm" onclick="clearAllOverrides()">重置覆盖</button>
+                  <button class="btn danger sm" onclick="deleteCurrentSession()">删除</button>
                 </div>
               </div>
 
@@ -647,6 +650,50 @@
       </section>
 
     </div>
+
+    <dialog id="dlg-add-contacts" class="dss-native-dialog" aria-labelledby="dlg-add-title">
+      <div class="row" style="justify-content:space-between;align-items:flex-start;gap:12px;">
+        <div class="stack-sm" style="gap:2px;min-width:0;">
+          <h3 id="dlg-add-title">从当前账号添加好友与群</h3>
+          <span class="muted" id="dlg-add-acc-label">--</span>
+        </div>
+        <div class="row-nowrap" style="gap:6px;">
+          <button type="button" class="btn xs" onclick="loadRemoteContactsForDialog(true)">刷新列表</button>
+          <button type="button" class="btn xs ghost" onclick="closeAddContactDialog()">关闭</button>
+        </div>
+      </div>
+      <div class="dss-native-dialog-body">
+        <div class="row" style="gap:6px;">
+          <input type="text" id="dlg-add-search" placeholder="搜索群名、好友昵称或号码..." style="flex:1;" oninput="renderAddContactsList()" />
+          <select id="dlg-add-type" aria-label="筛选联系人类型" onchange="renderAddContactsList()">
+            <option value="all">全部</option>
+            <option value="group">仅群聊</option>
+            <option value="private">仅好友</option>
+          </select>
+          <button type="button" class="btn xs" onclick="selectAllAvailableContacts()">全选未添加</button>
+        </div>
+        <div id="dlg-add-list" class="add-contacts-list"></div>
+        <details class="fold">
+          <summary>备选：手动输入群号 / QQ 号添加</summary>
+          <div class="fold-body row" style="gap:6px;">
+            <select id="dlg-manual-type" aria-label="手动添加类型">
+              <option value="group">QQ 群</option>
+              <option value="private">QQ 好友</option>
+            </select>
+            <input type="text" id="dlg-manual-id" placeholder="输入群号或 QQ 号" style="width:140px;" />
+            <input type="text" id="dlg-manual-name" placeholder="显示名称（可选）" style="flex:1;" />
+            <button type="button" class="btn sm" onclick="manualAddContactFromDialog()">直接添加</button>
+          </div>
+        </details>
+      </div>
+      <div class="dss-native-dialog-actions">
+        <span class="muted" id="dlg-add-count">已选 0 项</span>
+        <div class="row-nowrap" style="gap:8px;">
+          <button type="button" class="btn sm" onclick="closeAddContactDialog()">取消</button>
+          <button type="button" class="btn primary sm" id="dlg-add-confirm-btn" onclick="confirmImportSelectedContacts()">导入所选</button>
+        </div>
+      </div>
+    </dialog>
 
   <script src="/bridge.js"></script>
 </body>
